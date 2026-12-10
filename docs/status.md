@@ -9,11 +9,18 @@
 - Render Blueprint JSON Schema validation.
 - Fictional records are explicitly labeled DEMO; application data is excluded from Git.
 
-## Implemented but not verified against live services
+## Live deployment checks
 
-- The bot token is verified and 16 commands are registered in Telegram. Live command responses and Mini App integration still require the deployed HTTPS service.
-- PostgreSQL schema/runtime and row-lock concurrency need the deployed database or PostgreSQL CI.
-- Render deployment is blocked by the selected workspace’s payment-method requirement (HTTP 402). No AKIF resources were created. Production MFA enrollment, scheduled delivery and off-server backup scheduling remain pending.
+- Vercel production deployment READY with a dedicated Neon PostgreSQL database in Frankfurt.
+- Health, static assets, MFA owner login, authenticated data access and unauthorized webhook rejection pass.
+- A synthetic /help webhook returns the expected command response. Real Telegram user linking and attendance still need an employee acceptance test.
+- Telegram command catalog, webhook URL and Mini App menu configured and verified.
+
+## Remaining live-service verification
+
+- End-to-end Telegram employee linking, Mini App authentication and attendance from a real Telegram client.
+- PostgreSQL schema and basic production runtime are verified; concurrent row-lock/load testing remains pending.
+- Render creation was blocked by billing; the user switched to Vercel. Owner MFA enrollment on the user’s device, scheduled delivery and off-server backup scheduling remain pending.
 
 ## Simplified or incomplete against the full long-term brief
 

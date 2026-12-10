@@ -10,4 +10,4 @@ After deployment, verify `/health`, administrator password plus TOTP login, unau
 
 The initial owner login is `owner@akif.local`; the generated password and MFA secret are in the local ignored secrets file. Retain the encryption key securely for backups. Remove bootstrap password/TOTP from Vercel after successful owner enrollment.
 
-Status: project and database provisioned; application secret transfer awaiting explicit approval; no live app deployment verified yet.
+Status: production deployment READY at https://akif-hr-umarxonturakulov-4710s-projects.vercel.app (runtime commit 8c56784). Verified health, static assets, production MFA login, authenticated data access, unauthorized webhook rejection and a synthetic /help webhook response. Telegram webhook and Mini App configuration are verified separately by setup_telegram. No real employee message or attendance flow has been tested end-to-end. Owner setup instructions are stored privately in `.env.owner-access.txt`. Error-level runtime log scan returned no matching logs. Scheduled jobs, off-server backup scheduling and external monitoring are not configured.

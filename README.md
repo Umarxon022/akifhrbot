@@ -53,7 +53,7 @@ Sixteen tests cover bot commands, webhook authentication, update deduplication, 
 
 ## Deployment
 
-See [Vercel setup](docs/vercel.md) for the current deployment target and [Render setup](docs/render.md) for the alternative. Vercel project and database are provisioned; application deployment is pending secret configuration. The Blueprint contains a web service and PostgreSQL database. Telegram commands share the web service; scheduled jobs require separate provisioning. Importing it provisions billable resources; review plans in Render before importing. It does not contain production secrets or employee data.
+See [Vercel setup](docs/vercel.md) for the current deployment target and [Render setup](docs/render.md) for the alternative. The application is live on Vercel with Neon PostgreSQL and the Telegram webhook. The Blueprint contains a web service and PostgreSQL database. Telegram commands share the web service; scheduled jobs require separate provisioning. Importing it provisions billable resources; review plans in Render before importing. It does not contain production secrets or employee data.
 
 ## Remaining production work
 
