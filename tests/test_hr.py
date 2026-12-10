@@ -1,0 +1,144 @@
+import os, tempfile, json, hashlib, hmac, time
+from urllib.parse import urlencode
+os.environ['DATABASE_URL']=os.environ.get('TEST_DATABASE_URL','sqlite:///'+tempfile.mkdtemp()+'/test.db')
+os.environ['APP_ENV']='demo'
+from fastapi.testclient import TestClient
+from sqlalchemy import select, update
+from app.main import app
+from app.db import engine, employees, attendance, users, payroll, records
+from app.seed import seed
+from app.domain import calculate, money
+from app.security import validate_telegram, digest
+from app.bot import consume_link
+import pytest
+seed()
+
+def client(role='owner'):
+    c=TestClient(app)
+    assert c.post('/api/login',json={'email':role+'@demo.akif.local','password':'AkifDemo2026!'}).status_code==200
+    c.headers['x-csrf-token']=c.get('/api/me').json()['csrf']
+    return c
+
+def test_money_and_payroll_models():
+    assert money('1.005')==101
+    assert calculate(10000,'hourly',7.5)['net']==75000
+    assert calculate(10000,'monthly',0)['net']==10000
+    assert calculate(10000,'hybrid',1,commission_base=100000,commission_bps=1250,bonus=1000,tax_bps=1000,deductions=1000)['net']==20150
+    with pytest.raises(ValueError): calculate(100,'monthly',1,deductions=101)
+    with pytest.raises(ValueError): money('NaN')
+
+def test_auth_csrf_and_salary_isolation():
+    anon=TestClient(app); assert anon.get('/api/data').status_code==401
+    emp=client('employee'); data=emp.get('/api/data').json()
+    assert len(data['employees'])==1
+    assert all(p['employee_id']=='emp-0' for p in data['payroll'])
+    assert emp.get('/api/audit').status_code==403
+    assert emp.post('/api/payroll',json={'period':'2027-01','employee_id':'emp-1'}).status_code==403
+    own=client(); own.headers.pop('x-csrf-token')
+    assert own.post('/api/departments',json={'name':'Untrusted'}).status_code==403
+    hr=client('hr'); assert hr.get('/api/data').json()['payroll']==[]
+    manager=client('manager'); data=manager.get('/api/data').json()
+    assert all(e['department_id']=='dep-0' for e in data['employees'])
+    assert all('base' not in e for e in data['employees'])
+
+def test_payroll_approval_partial_payment_and_lock():
+    c=client(); payload={'employee_id':'emp-0','period':'2027-02','units':1,'evidence':'Verified source reference'}
+    created=c.post('/api/payroll',json=payload); assert created.status_code==200,created.text
+    key=created.json()['id']
+    assert c.post('/api/payroll',json=payload).status_code==409
+    assert c.post(f'/api/payroll/{key}/pay',json={'amount':1,'reference':'early'}).status_code==409
+    assert c.post(f'/api/payroll/{key}/review',json={}).status_code==200
+    accountant=client('accountant')
+    assert accountant.post(f'/api/payroll/{key}/approve',json={}).status_code==403
+    assert c.post(f'/api/payroll/{key}/approve',json={}).status_code==200
+    assert c.post(f'/api/payroll/{key}/pay',json={'amount':1000000,'reference':'confirmed-1'}).status_code==200
+    assert c.post(f'/api/payroll/{key}/pay',json={'amount':1000000,'reference':'confirmed-1'}).status_code==409
+    assert c.post(f'/api/payroll/{key}/lock',json={}).status_code==409
+    assert c.post(f'/api/payroll/{key}/pay',json={'amount':20000000,'reference':'overpay'}).status_code==409
+    assert c.post(f'/api/payroll/{key}/pay',json={'amount':17000000,'reference':'confirmed-2'}).status_code==200
+    assert c.post(f'/api/payroll/{key}/lock',json={}).status_code==200
+    assert c.post(f'/api/payroll/{key}/pay',json={'amount':1,'reference':'locked'}).status_code==409
+    assert c.post(f'/api/payroll/{key}/reopen',json={}).status_code==422
+    assert c.post(f'/api/payroll/{key}/reopen',json={'reason':'Authorized reconciliation'}).status_code==200
+
+def test_requests_and_workflow():
+    c=client('employee')
+    r=c.post('/api/records/requests',json={'title':'Leave request','date':'2027-02-01','employee_id':'emp-1','data':{'type':'leave'}})
+    assert r.status_code==200,r.text
+    key=r.json()['id']
+    with engine.connect() as con: assert con.execute(select(records.c.employee_id).where(records.c.id==key)).scalar()=='emp-0'
+    assert c.post(f'/api/records/{key}/transition',json={'status':'approved'}).status_code==403
+    owner=client(); assert owner.post(f'/api/records/{key}/transition',json={'status':'approved'}).status_code==409
+    assert owner.post(f'/api/records/{key}/transition',json={'status':'review'}).status_code==200
+    assert owner.post(f'/api/records/{key}/transition',json={'status':'approved'}).status_code==200
+    assert owner.post(f'/api/records/{key}/transition',json={'status':'rejected'}).status_code==409
+
+def test_attendance_duplicate_and_overnight():
+    c=client('employee')
+    assert c.post('/api/attendance/in',json={}).status_code==409
+    with engine.begin() as con: con.execute(update(attendance).where(attendance.c.employee_id=='emp-0').values(day='2020-01-01',check_in='2020-01-01T18:00:00+00:00'))
+    assert c.post('/api/attendance/out',json={}).status_code==200
+    assert c.post('/api/attendance/out',json={}).status_code==409
+    assert c.post('/api/attendance/in',json={}).status_code==200
+    assert c.post('/api/attendance/in',json={}).status_code==409
+
+def test_shift_conflicts():
+    c=client(); b={'title':'Night shift','date':'2027-03-01','employee_id':'emp-0','data':{'start':'2027-03-01T20:00:00+05:00','end':'2027-03-02T08:00:00+05:00'}}
+    assert c.post('/api/records/shifts',json=b).status_code==200
+    b['data']['start']='2027-03-02T07:00:00+05:00'
+    assert c.post('/api/records/shifts',json=b).status_code==409
+
+def test_telegram_validation_and_one_time_link():
+    token='test-token'; values={'auth_date':str(int(time.time())),'user':json.dumps({'id':12345})}
+    secret=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+    values['hash']=hmac.new(secret,'\n'.join(f'{k}={v}' for k,v in sorted(values.items())).encode(),hashlib.sha256).hexdigest()
+    assert validate_telegram(urlencode(values),token)['id']==12345
+    with pytest.raises(ValueError): validate_telegram(urlencode(values),'wrong-token')
+    with pytest.raises(ValueError): validate_telegram(urlencode(values),token,now=int(time.time())+400)
+    c=client('employee'); code=c.post('/api/telegram/link',json={}).json()['code']
+    assert consume_link(code,12345)
+    assert not consume_link(code,12345)
+
+def test_revocation():
+    c=client('employee')
+    with engine.begin() as con: con.execute(update(employees).where(employees.c.id=='emp-0').values(status='suspended'))
+    assert c.get('/api/data').status_code==403
+    with engine.begin() as con: con.execute(update(employees).where(employees.c.id=='emp-0').values(status='active'))
+
+def test_document_access():
+    import base64
+    c=client(); r=c.post('/api/records/documents',json={'title':'Contract','date':'2027-01-01','employee_id':'emp-1','data':{}})
+    key=r.json()['id']; uploaded=c.post(f'/api/documents/{key}/upload',json={'name':'contract.txt','mime':'text/plain','body':base64.b64encode(b'Private document').decode()})
+    assert uploaded.status_code==200
+    fid=uploaded.json()['id']; assert c.get('/api/files/'+fid).content==b'Private document'
+    emp=client('employee'); assert emp.get('/api/files/'+fid).status_code==403
+    assert emp.get(f'/api/documents/{key}/files').status_code==403
+
+def test_encrypted_backup_restore(tmp_path):
+    from sqlalchemy import create_engine, func
+    from app.backup import backup, restore
+    from app.db import meta
+    target=create_engine('sqlite:///'+str(tmp_path/'restore.db')); meta.create_all(target)
+    path=tmp_path/'snapshot.enc'; backup(engine,path)
+    assert b'Dilshod' not in path.read_bytes()
+    restore(target,path)
+    with target.connect() as c: assert c.execute(select(func.count()).select_from(employees)).scalar()==8
+    with pytest.raises(ValueError): restore(target,path)
+
+def test_scheduler_deduplication():
+    from app.jobs import run
+    from app.db import notifications
+    from sqlalchemy import func
+    run()
+    with engine.connect() as c: before=c.execute(select(func.count()).select_from(notifications)).scalar()
+    run()
+    with engine.connect() as c: assert c.execute(select(func.count()).select_from(notifications)).scalar()==before
+
+def test_employee_persistence_and_encryption():
+    c=client(); payload={'name':'Fictional test employee','position':'Test','department_id':'dep-0','start_date':'2027-01-01','status':'active','method':'monthly','base':'1000000.01','phone':'+998000000000'}
+    result=c.post('/api/employees',json=payload); assert result.status_code==200,result.text
+    eid=result.json()['id']
+    with engine.connect() as con:
+        e=con.execute(select(employees).where(employees.c.id==eid)).mappings().one()
+        assert e['base']==100000001; assert '+998' not in e['phone']
+    second=client(); assert any(e['id']==eid for e in second.get('/api/data').json()['employees'])
