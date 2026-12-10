@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timezone
+from sqlalchemy.pool import NullPool
 from sqlalchemy import create_engine, MetaData, Table, Column, String, Integer, Text, ForeignKey, UniqueConstraint, BigInteger
 
 url = os.environ.get('DATABASE_URL', 'sqlite:///./akif-demo.db')
@@ -7,7 +8,8 @@ if url.startswith('postgres://'):
     url = url.replace('postgres://', 'postgresql+psycopg://', 1)
 if url.startswith('postgresql://'):
     url = url.replace('postgresql://', 'postgresql+psycopg://', 1)
-engine = create_engine(url, connect_args={'check_same_thread': False} if url.startswith('sqlite') else {}, pool_pre_ping=True)
+engine_options = {'poolclass': NullPool} if os.environ.get('VERCEL') and not url.startswith('sqlite') else {}
+engine = create_engine(url, connect_args={'check_same_thread': False} if url.startswith('sqlite') else {}, pool_pre_ping=True, **engine_options)
 meta = MetaData()
 def now(): return datetime.now(timezone.utc).isoformat()
 users = Table('users', meta, Column('id', String, primary_key=True), Column('email', String, unique=True, nullable=False), Column('name', String, nullable=False), Column('password', Text, nullable=False), Column('role', String, nullable=False), Column('employee_id', String), Column('department_id', String), Column('telegram_id', String, unique=True), Column('totp', Text), Column('active', Integer, nullable=False, default=1))

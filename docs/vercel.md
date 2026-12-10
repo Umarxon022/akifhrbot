@@ -1,0 +1,13 @@
+# Vercel deployment
+
+Project: `akif-hr`, Frankfurt (`fra1`). Neon database: `akif-hr-db`, free plan, production environment only. Existing GitHub integration does not authorize this repository, so source-file deployment is used until the user connects GitHub login.
+
+`index.py` exports the FastAPI application. `vercel.json` selects FastAPI and runs `python -m app.vercel_build`. The build uses the direct database URL for idempotent schema migration and first-owner creation. Runtime uses the pooled Neon URL with SQLAlchemy NullPool. No demo data is seeded. Preview builds refuse deployment until a separate preview database/configuration is provisioned.
+
+Production environment requires `APP_ENV=production`, `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `DATA_ENCRYPTION_KEY`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_TOTP_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `PUBLIC_URL`, and `NOTIFICATIONS_ENABLED=false`. The Neon connection supplies database values. Application secrets are held in ignored `.env.vercel-secrets` locally and must be stored as production-only Vercel secrets. Never upload this file as source.
+
+After deployment, verify `/health`, administrator password plus TOTP login, unauthorized webhook rejection, and the static UI. Set PUBLIC_URL to the verified production origin, redeploy, then run `python -m app.setup_telegram` with production URL and credentials to register the webhook and Mini App menu. Scheduled reminders and backups are not enabled by this configuration.
+
+The initial owner login is `owner@akif.local`; the generated password and MFA secret are in the local ignored secrets file. Retain the encryption key securely for backups. Remove bootstrap password/TOTP from Vercel after successful owner enrollment.
+
+Status: project and database provisioned; application secret transfer awaiting explicit approval; no live app deployment verified yet.
