@@ -142,3 +142,67 @@ def test_employee_persistence_and_encryption():
         e=con.execute(select(employees).where(employees.c.id==eid)).mappings().one()
         assert e['base']==100000001; assert '+998' not in e['phone']
     second=client(); assert any(e['id']==eid for e in second.get('/api/data').json()['employees'])
+
+def test_bot_command_catalog():
+    from app.bot import command_list
+    uz=command_list(); ru=command_list('ru')
+    assert len(uz)==16
+    assert [x['command'] for x in uz]==[x['command'] for x in ru]
+    assert len({x['command'] for x in uz})==16
+    assert all(1<=len(x['description'])<=256 for x in uz+ru)
+    assert {'start','help','checkin','checkout','salary','schedule','language'} <= {x['command'] for x in uz}
+
+def test_bot_welcome_language_groups_and_help():
+    from app.bot import handle_update
+    def event(i,text,kind='private'):
+        return {'update_id':900000+i,'message':{'from':{'id':998811,'language_code':'ru'},'chat':{'id':998811,'type':kind},'text':text}}
+    result=handle_update(event(1,'/start'),'https://example.test')
+    assert 'xush kelibsiz' in result['text'] # Uzbek is default, even for a Russian Telegram client.
+    assert result['reply_markup']['remove_keyboard']
+    result=handle_update(event(2,'/help'),'https://example.test')
+    assert '/salary' in result['text'] and '/checkin' in result['text']
+    assert handle_update(event(3,'/salary','group'),'https://example.test') is None
+    result=handle_update(event(4,'/ru'),'https://example.test')
+    assert 'Добро пожаловать' in result['text']
+    assert handle_update(event(4,'/ru'),'https://example.test') is None
+    result=handle_update(event(5,'/start invalid-code'),'https://example.test')
+    assert 'Код привязки' in result['text']
+
+def test_bot_linked_privacy_revocation_and_attendance():
+    from app.bot import handle_update
+    from app.security import password_hash
+    from sqlalchemy import delete, func
+    user_id='bot-test-employee'; tg=998822
+    with engine.begin() as c:
+        c.execute(users.insert().values(id=user_id,email='bot-test@example.invalid',name='Bot test',password=password_hash('FictionalTest123!'),role='employee',employee_id='emp-7',telegram_id=str(tg),active=1))
+    def event(i,command):
+        return {'update_id':910000+i,'message':{'from':{'id':tg},'chat':{'id':tg,'type':'private'},'text':command}}
+    try:
+        salary=handle_update(event(1,'/salary'),'https://example.test')
+        assert '6500000' not in salary['text']
+        assert salary['reply_markup']['inline_keyboard'][0][0]['web_app']['url']=='https://example.test/mini?view=payroll'
+        first=handle_update(event(2,'/checkin'),'https://example.test')
+        assert 'kelishingiz qayd etildi' in first['text']
+        assert handle_update(event(2,'/checkin'),'https://example.test') is None
+        assert 'allaqachon' in handle_update(event(3,'/checkin'),'https://example.test')['text']
+        assert 'ketishingiz qayd etildi' in handle_update(event(4,'/checkout'),'https://example.test')['text']
+        assert 'Ochiq davomat' in handle_update(event(5,'/checkout'),'https://example.test')['text']
+        with engine.begin() as c:
+            c.execute(update(employees).where(employees.c.id=='emp-7').values(status='suspended'))
+        assert 'bog‘lanmagan' in handle_update(event(6,'/salary'),'https://example.test')['text']
+    finally:
+        with engine.begin() as c:
+            c.execute(update(employees).where(employees.c.id=='emp-7').values(status='active'))
+            c.execute(delete(users).where(users.c.id==user_id))
+
+def test_webhook_authentication_and_replay(monkeypatch):
+    monkeypatch.setenv('TELEGRAM_WEBHOOK_SECRET','unit-test-secret')
+    monkeypatch.setenv('PUBLIC_URL','https://example.test')
+    c=TestClient(app)
+    event={'update_id':920001,'message':{'from':{'id':998833},'chat':{'id':998833,'type':'private'},'text':'/help'}}
+    assert c.post('/api/telegram/webhook',json=event).status_code==403
+    headers={'x-telegram-bot-api-secret-token':'unit-test-secret'}
+    first=c.post('/api/telegram/webhook',json=event,headers=headers)
+    assert first.status_code==200 and first.json()['method']=='sendMessage'
+    second=c.post('/api/telegram/webhook',json=event,headers=headers)
+    assert second.status_code==200 and second.json()=={'ok':True}

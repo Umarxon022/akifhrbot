@@ -1,4 +1,4 @@
-# Source is published first. Import this Blueprint only when deployment is approved.
+# Webhook deployment: the web service handles Telegram commands and the Mini App.
 services:
   - type: web
     name: akif-hr-web
@@ -6,8 +6,7 @@ services:
     region: frankfurt
     plan: 0.5c-512mb
     buildCommand: pip install -r requirements.txt
-    preDeployCommand: python -m app.migrate && python -m app.bootstrap
-    startCommand: python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    startCommand: sh scripts/start.sh
     healthCheckPath: /health
     autoDeployTrigger: "off"
     envVars:
@@ -31,68 +30,8 @@ services:
         sync: false
       - key: TELEGRAM_BOT_TOKEN
         sync: false
-      - key: NOTIFICATIONS_ENABLED
-        value: "false"
-  - type: worker
-    name: akif-hr-telegram
-    runtime: python
-    region: frankfurt
-    plan: 0.5c-512mb
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -m app.bot
-    autoDeployTrigger: "off"
-    envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.12
-      - key: APP_ENV
-        value: production
-      - key: DATABASE_URL
-        fromDatabase:
-          name: akif-hr-db
-          property: connectionString
-      - key: DATA_ENCRYPTION_KEY
-        fromService:
-          type: web
-          name: akif-hr-web
-          envVarKey: DATA_ENCRYPTION_KEY
-      - key: TELEGRAM_BOT_TOKEN
-        fromService:
-          type: web
-          name: akif-hr-web
-          envVarKey: TELEGRAM_BOT_TOKEN
-      - key: PUBLIC_URL
-        fromService:
-          type: web
-          name: akif-hr-web
-          envVarKey: PUBLIC_URL
-  - type: cron
-    name: akif-hr-reports
-    runtime: python
-    region: frankfurt
-    plan: 0.5c-512mb
-    schedule: "*/15 * * * *"
-    buildCommand: pip install -r requirements.txt
-    startCommand: python -m app.jobs
-    autoDeployTrigger: "off"
-    envVars:
-      - key: PYTHON_VERSION
-        value: 3.12.12
-      - key: APP_ENV
-        value: production
-      - key: DATABASE_URL
-        fromDatabase:
-          name: akif-hr-db
-          property: connectionString
-      - key: DATA_ENCRYPTION_KEY
-        fromService:
-          type: web
-          name: akif-hr-web
-          envVarKey: DATA_ENCRYPTION_KEY
-      - key: TELEGRAM_BOT_TOKEN
-        fromService:
-          type: web
-          name: akif-hr-web
-          envVarKey: TELEGRAM_BOT_TOKEN
+      - key: TELEGRAM_WEBHOOK_SECRET
+        sync: false
       - key: NOTIFICATIONS_ENABLED
         value: "false"
 databases:

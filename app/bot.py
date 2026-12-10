@@ -1,56 +1,204 @@
-"""Telegram long-polling worker. Never reads employee salaries into group chats."""
-import json, os, time
+"""Private-chat Telegram commands shared by webhook and optional polling transports."""
+import json
+import os
+import time
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import httpx
 from sqlalchemy import select, update, delete
-from .db import engine, users, links, settings, audit, now
+from sqlalchemy.exc import IntegrityError
+from .db import engine, users, employees, links, settings, audit, attendance, now, telegram_updates
 from .security import digest
-from .main import uid, log
 
 MENU=['👤 Mening profilim','🕒 Davomat','💰 Ish haqim','📅 Ish jadvalim','📊 Mening KPI','📋 Vazifalarim','📝 Arizalar',"📢 E’lonlar",'📄 Hujjatlar','⚙️ Sozlamalar']
-VIEWS=['profile','attendance','payroll','shifts','kpi','tasks','requests','announcements','documents','settings']
 MENU_RU=['👤 Мой профиль','🕒 Посещаемость','💰 Моя зарплата','📅 Мой график','📊 Мои KPI','📋 Мои задачи','📝 Заявки','📢 Объявления','📄 Документы','⚙️ Настройки']
-def consume_link(code,telegram_id):
-    with engine.begin() as c:
-        link=c.execute(select(links).where(links.c.hash==digest(code),links.c.expires>int(time.time())).with_for_update()).mappings().first()
-        if not link: return False
-        user=c.execute(select(users).where(users.c.id==link['user_id'],users.c.active==1)).mappings().first()
-        if not user: return False
-        deleted=c.execute(delete(links).where(links.c.hash==digest(code)))
-        if deleted.rowcount!=1: return False
-        c.execute(update(users).where(users.c.id==user['id']).values(telegram_id=str(telegram_id)))
-        log(c,dict(user),'telegram_linked',user['id'])
+VIEWS=['profile','attendance','payroll','shifts','kpi','tasks','requests','announcements','documents','settings']
+COMMAND_VIEWS=dict(zip(['profile','attendance','salary','schedule','kpi','tasks','requests','announcements','documents','settings'],VIEWS))
+COMMANDS=[
+    ('start','Boshlash va hisobni bog‘lash','Начать и привязать аккаунт'),
+    ('menu','Asosiy menyu','Главное меню'),
+    ('help','Foydalanish bo‘yicha yordam','Помощь по использованию'),
+    ('profile','Mening profilim','Мой профиль'),
+    ('attendance','Davomat va ish vaqti','Посещаемость и рабочее время'),
+    ('checkin','Ishga kelishni qayd etish','Отметить начало работы'),
+    ('checkout','Ishdan ketishni qayd etish','Отметить окончание работы'),
+    ('salary','Shaxsiy ish haqi va to‘lovlar','Моя зарплата и выплаты'),
+    ('schedule','Mening ish jadvalim','Мой график работы'),
+    ('kpi','Mening KPI natijalarim','Мои результаты KPI'),
+    ('tasks','Mening vazifalarim','Мои задачи'),
+    ('requests','Ta’til va boshqa arizalar','Отпуска и другие заявки'),
+    ('announcements','Klinika e’lonlari','Объявления клиники'),
+    ('documents','Mening hujjatlarim','Мои документы'),
+    ('settings','Hisob sozlamalari','Настройки аккаунта'),
+    ('language','Tilni tanlash: UZ / RU','Выбрать язык: UZ / RU'),
+]
+TZ=ZoneInfo('Asia/Tashkent')
+
+def command_list(language='uz'):
+    return [{'command':c,'description':ru if language=='ru' else uz} for c,uz,ru in COMMANDS]
+
+def audit_event(c,user_id,action,target):
+    c.execute(audit.insert().values(id=str(uuid.uuid4()),actor=user_id,action=action,target=target,details='{}',at=now()))
+
+def active_user(c,telegram_id):
+    user=c.execute(select(users).where(users.c.telegram_id==str(telegram_id),users.c.active==1)).mappings().first()
+    if user and user['employee_id']:
+        employee=c.execute(select(employees).where(employees.c.id==user['employee_id'])).mappings().first()
+        if not employee or employee['status'] in ('suspended','resigned','terminated'):
+            return None
+    return user
+
+def bind_account(c,code,telegram_id):
+    link=c.execute(select(links).where(links.c.hash==digest(code),links.c.expires>int(time.time())).with_for_update()).mappings().first()
+    if not link:
+        return False
+    user=c.execute(select(users).where(users.c.id==link['user_id'],users.c.active==1)).mappings().first()
+    if not user:
+        return False
+    if user['employee_id']:
+        employee=c.execute(select(employees).where(employees.c.id==user['employee_id'])).mappings().first()
+        if not employee or employee['status'] in ('suspended','resigned','terminated'):
+            return False
+    # Do not replace another employee's binding with a stolen or forwarded code.
+    existing=c.execute(select(users.c.id).where(users.c.telegram_id==str(telegram_id))).scalar()
+    if existing and existing!=user['id']:
+        return False
+    removed=c.execute(delete(links).where(links.c.hash==digest(code)))
+    if removed.rowcount!=1:
+        return False
+    c.execute(update(users).where(users.c.id==user['id']).values(telegram_id=str(telegram_id)))
+    audit_event(c,user['id'],'telegram_linked',user['id'])
     return True
 
+def consume_link(code,telegram_id):
+    with engine.begin() as c:
+        return bind_account(c,code,telegram_id)
+
+def menu_markup(url,language):
+    menu=MENU_RU if language=='ru' else MENU
+    return {'keyboard':[[{'text':menu[i],'web_app':{'url':url+'/mini?view='+VIEWS[i]}},{'text':menu[i+1],'web_app':{'url':url+'/mini?view='+VIEWS[i+1]}}] for i in range(0,len(menu),2)],'resize_keyboard':True}
+
+def record_attendance(c,user,action):
+    eid=user['employee_id']
+    if not eid:
+        return 'profile_required'
+    # Serialise attendance commands and API calls for this employee in PostgreSQL.
+    c.execute(select(employees.c.id).where(employees.c.id==eid).with_for_update()).first()
+    opened=c.execute(select(attendance).where(attendance.c.employee_id==eid,attendance.c.check_out.is_(None))).mappings().first()
+    if action=='checkin':
+        day=datetime.now(TZ).date().isoformat()
+        if opened or c.execute(select(attendance.c.id).where(attendance.c.employee_id==eid,attendance.c.day==day)).first():
+            return 'already_in'
+        c.execute(attendance.insert().values(id=str(uuid.uuid4()),employee_id=eid,day=day,check_in=now()))
+    else:
+        if not opened:
+            return 'no_open'
+        c.execute(update(attendance).where(attendance.c.id==opened['id'],attendance.c.check_out.is_(None)).values(check_out=now()))
+    audit_event(c,user['id'],'attendance_'+('in' if action=='checkin' else 'out'),eid)
+    return 'checked_in' if action=='checkin' else 'checked_out'
+
+MESSAGES={
+    'unlinked':('AKIF HR ga xush kelibsiz! Hisobingiz hali bog‘lanmagan.\n\n1. HR menejeringizdan shaxsiy hisob oling.\n2. AKIF HR saytiga kiring → Sozlamalar → Telegram hisobini bog‘lash.\n3. Berilgan /start KOD buyrug‘ini shu shaxsiy chatga yuboring.\n\nYordam: /help · Til: /language', 'Добро пожаловать в AKIF HR! Аккаунт ещё не привязан.\n\n1. Получите личный аккаунт у HR.\n2. Войдите на сайт AKIF HR → Настройки → Привязать Telegram.\n3. Отправьте выданную команду /start КОД в этот личный чат.\n\nПомощь: /help · Язык: /language'),
+    'invalid_link':('Bog‘lash kodi yaroqsiz yoki eskirgan. Sozlamalardan yangi kod oling.','Код привязки недействителен или истёк. Получите новый код в настройках.'),
+    'linked':('Hisobingiz muvaffaqiyatli bog‘landi. Quyidagi menyudan foydalaning.','Аккаунт успешно привязан. Используйте меню ниже.'),
+    'menu':('AKIF HR · Shaxsiy kabinetingiz\nKerakli bo‘limni tanlang:','AKIF HR · Личный кабинет\nВыберите нужный раздел:'),
+    'open':('Ma’lumotlaringizni himoyalangan shaxsiy kabinetda ko‘ring:','Просмотрите свои данные в защищённом личном кабинете:'),
+    'profile_required':('Davomat uchun xodim profili kerak. HR menejeriga murojaat qiling.','Для посещаемости нужен профиль сотрудника. Обратитесь к HR.'),
+    'already_in':('Bugungi kelishingiz allaqachon qayd etilgan yoki avvalgi smena yopilmagan.','Приход за сегодня уже отмечен или предыдущая смена не закрыта.'),
+    'no_open':('Ochiq davomat yozuvi topilmadi. Avval /checkin buyrug‘idan foydalaning.','Открытая запись не найдена. Сначала используйте /checkin.'),
+    'checked_in':('Ishga kelishingiz qayd etildi. Ish yakunida /checkout ni bosing.','Начало работы отмечено. В конце работы нажмите /checkout.'),
+    'checked_out':('Ishdan ketishingiz qayd etildi. Rahmat!','Окончание работы отмечено. Спасибо!'),
+    'manager':('Boshqaruv hisobingiz uchun saytga parol va 2FA bilan kiring.','Для аккаунта управления войдите на сайт с паролем и 2FA.'),
+    'unknown':('Buyruq topilmadi. /menu yoki /help dan foydalaning.','Команда не найдена. Используйте /menu или /help.'),
+}
+
+def build_reply(c,message,url):
+    sender=message.get('from') or {};chat=message.get('chat') or {}
+    if chat.get('type')!='private' or sender.get('id')!=chat.get('id') or sender.get('is_bot'):
+        return None
+    value=str(message.get('text','')).strip()
+    if not value:
+        return None
+    command=value.split()[0].split('@')[0].lstrip('/').lower()
+    key='telegram_language_'+str(sender['id'])
+    language=c.execute(select(settings.c.value).where(settings.c.key==key)).scalar() or 'uz'
+    language='ru' if language=='ru' else 'uz'
+    result={'method':'sendMessage','chat_id':chat['id'],'protect_content':True}
+    if command in ('uz','ru'):
+        if c.execute(select(settings.c.key).where(settings.c.key==key)).first():
+            c.execute(update(settings).where(settings.c.key==key).values(value=command))
+        else:
+            c.execute(settings.insert().values(key=key,value=command))
+        language=command;command='menu'
+    def msg(name): return MESSAGES[name][1 if language=='ru' else 0]
+    if command=='language':
+        result.update(text='Tilni tanlang / Выберите язык:',reply_markup={'keyboard':[[{'text':'/uz'},{'text':'/ru'}]],'resize_keyboard':True,'one_time_keyboard':True})
+        return result
+    if command=='help':
+        descriptions=command_list(language)
+        result['text']=('AKIF HR — yordam\n\n' if language=='uz' else 'AKIF HR — помощь\n\n')+'\n'.join('/'+x['command']+' — '+x['description'] for x in descriptions)
+        return result
+    linked=False
+    if command=='start' and len(value.split(maxsplit=1))==2:
+        linked=bind_account(c,value.split(maxsplit=1)[1],sender['id'])
+        if not linked:
+            result['text']=msg('invalid_link');return result
+    user=active_user(c,sender['id'])
+    if not user:
+        result.update(text=msg('unlinked'),reply_markup={'remove_keyboard':True})
+        return result
+    if command in ('checkin','checkout'):
+        result['text']=msg(record_attendance(c,user,command))
+        return result
+    if user['role']!='employee':
+        result.update(text=msg('manager'),reply_markup={'inline_keyboard':[[{'text':'AKIF HR','url':url}]]})
+        return result
+    if command in ('start','menu'):
+        result.update(text=msg('linked' if linked else 'menu'),reply_markup=menu_markup(url,language))
+    elif command in COMMAND_VIEWS:
+        view=COMMAND_VIEWS[command]; label=(MENU_RU if language=='ru' else MENU)[VIEWS.index(view)]
+        result.update(text=msg('open'),reply_markup={'inline_keyboard':[[{'text':label,'web_app':{'url':url+'/mini?view='+view}}]]})
+    else:
+        result['text']=msg('unknown')
+    return result
+
+def handle_update(event,url):
+    update_id=event.get('update_id')
+    if not isinstance(update_id,int):
+        raise ValueError('Telegram update_id required')
+    with engine.begin() as c:
+        # The unique key and savepoint reject concurrent redeliveries before side effects.
+        try:
+            with c.begin_nested():
+                c.execute(telegram_updates.insert().values(id=update_id,received_at=now()))
+        except IntegrityError:
+            return None
+        return build_reply(c,event.get('message') or {},url.rstrip('/'))
+
 def run():
-    token=os.environ.get('TELEGRAM_BOT_TOKEN'); url=os.environ.get('PUBLIC_URL','')
-    if not token or not url.startswith('https://'): raise RuntimeError('TELEGRAM_BOT_TOKEN and HTTPS PUBLIC_URL required')
+    """Optional local transport. Do not run while a webhook is active."""
+    token=os.environ.get('TELEGRAM_BOT_TOKEN');url=os.environ.get('PUBLIC_URL','')
+    if not token or not url.startswith('https://'):
+        raise RuntimeError('TELEGRAM_BOT_TOKEN and HTTPS PUBLIC_URL required')
     client=httpx.Client(base_url=f'https://api.telegram.org/bot{token}/',timeout=35)
-    with engine.connect() as c: offset=int(c.execute(select(settings.c.value).where(settings.c.key=='telegram_offset')).scalar() or 0)
+    with engine.connect() as c:
+        offset=int(c.execute(select(settings.c.value).where(settings.c.key=='telegram_offset')).scalar() or 0)
     while True:
         try:
-            response=client.post('getUpdates',json={'offset':offset,'timeout':25,'allowed_updates':['message']}); response.raise_for_status(); payload=response.json()
+            response=client.post('getUpdates',json={'offset':offset,'timeout':25,'allowed_updates':['message']});response.raise_for_status();payload=response.json()
             if not payload.get('ok'): raise RuntimeError('Telegram polling failed')
             for event in payload['result']:
-                msg=event.get('message',{}); text=msg.get('text',''); sender=msg.get('from',{}); chat=msg.get('chat',{})
-                if chat.get('type')=='private' and sender.get('id')==chat.get('id'):
-                    ru=sender.get('language_code','').startswith('ru'); linked=False
-                    if text.startswith('/start '): linked=consume_link(text.split(' ',1)[1].strip(),sender['id'])
-                    with engine.connect() as c: user=c.execute(select(users.c.id).where(users.c.telegram_id==str(sender['id']),users.c.active==1)).first()
-                    if not user: message='Сначала получите код привязки в настройках AKIF HR.' if ru else 'Avval AKIF HR sozlamalaridan bog‘lash kodini oling.'; markup=None
-                    else:
-                        message=('Аккаунт привязан. ' if linked else '')+'Откройте личный кабинет:' if ru else ('Hisob bog‘landi. ' if linked else '')+'Shaxsiy kabinetingizni oching:'
-                        menu=MENU_RU if ru else MENU
-                        markup={'keyboard':[[{'text':menu[i],'web_app':{'url':url+'/mini?view='+VIEWS[i]}},{'text':menu[i+1],'web_app':{'url':url+'/mini?view='+VIEWS[i+1]}}] for i in range(0,len(menu),2)],'resize_keyboard':True}
-                    body={'chat_id':chat['id'],'text':message}
-                    if markup: body['reply_markup']=markup
-                    sent=client.post('sendMessage',json=body); sent.raise_for_status()
+                body=handle_update(event,url)
+                if body:
+                    method=body.pop('method');sent=client.post(method,json=body);sent.raise_for_status()
                     if not sent.json().get('ok'): raise RuntimeError('Telegram delivery failed')
                 offset=event['update_id']+1
                 with engine.begin() as c:
                     exists=c.execute(select(settings.c.key).where(settings.c.key=='telegram_offset')).first()
-                    if exists: c.execute(update(settings).where(settings.c.key=='telegram_offset').values(value=str(offset)))
-                    else: c.execute(settings.insert().values(key='telegram_offset',value=str(offset)))
+                    if exists:c.execute(update(settings).where(settings.c.key=='telegram_offset').values(value=str(offset)))
+                    else:c.execute(settings.insert().values(key='telegram_offset',value=str(offset)))
         except Exception:
-            # Never log httpx exception URLs: they contain the bot token.
-            print('Telegram worker request failed; retrying in 10 seconds',flush=True); time.sleep(10)
-if __name__=='__main__': run()
+            print('Telegram worker request failed; retrying in 10 seconds',flush=True);time.sleep(10)
+if __name__=='__main__':run()

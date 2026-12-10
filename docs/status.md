@@ -4,16 +4,16 @@
 
 - Persistent demo employee registration through the browser.
 - Uzbek default and Russian interface, desktop navigation and 390px mobile layout without document-level horizontal overflow.
-- Twelve automated API/domain/recovery checks (each test includes multiple assertions).
+- Sixteen automated API/domain/recovery checks (each test includes multiple assertions).
 - JavaScript syntax check.
 - Render Blueprint JSON Schema validation.
 - Fictional records are explicitly labeled DEMO; application data is excluded from Git.
 
 ## Implemented but not verified against live services
 
-- Telegram polling and Mini App integration need a bot token and HTTPS domain.
+- The bot token is verified and 16 commands are registered in Telegram. Live command responses and Mini App integration still require the deployed HTTPS service.
 - PostgreSQL schema/runtime and row-lock concurrency need the deployed database or PostgreSQL CI.
-- Render deployment, production MFA enrollment, scheduled delivery and off-server backup scheduling.
+- Render deployment is blocked by the selected workspace’s payment-method requirement (HTTP 402). No AKIF resources were created. Production MFA enrollment, scheduled delivery and off-server backup scheduling remain pending.
 
 ## Simplified or incomplete against the full long-term brief
 

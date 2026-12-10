@@ -34,13 +34,13 @@ Demo accounts and records are created only by the explicit seed command. Product
 - Draft → review → approval → recorded partial payments → lock. Overpayments and duplicate references are rejected. Reopening requires owner authorization and an audit reason. This app records confirmed external payments; it does not transfer money.
 - HR request approval workflow, tasks, KPI targets/results, quality records and approvals, recruitment stage workflow, encrypted document upload/download, announcements.
 - Uzbek/Russian interface and responsive Mini App at `/mini`.
-- Telegram long-polling worker, private-chat menu, one-time account linking, signed and time-limited Mini App authentication. Administrator accounts use the web login with MFA.
+- Telegram webhook, 16 Uzbek/Russian private-chat commands, one-time account linking, signed and time-limited Mini App authentication. Administrator accounts use the web login with MFA.
 - Scheduled daily report records and shift/task/document reminders; persistent notification outbox and bounded retries. Notification delivery is disabled by default.
 - Encrypted backup and empty-database recovery commands; automated tests; Dockerfile; validated Render Blueprint.
 
 ## Architecture
 
-FastAPI serves both the JSON API and a buildless HTML/CSS/JavaScript frontend from one origin. SQLAlchemy supports SQLite for local demonstrations and PostgreSQL for deployment. This avoids a second frontend service for the initial version. The API boundary allows a future TypeScript/Next.js frontend without replacing business rules. The Telegram worker uses Telegram's HTTP API directly. No AI or Redis dependency is included.
+FastAPI serves both the JSON API and a buildless HTML/CSS/JavaScript frontend from one origin. SQLAlchemy supports SQLite for local demonstrations and PostgreSQL for deployment. This avoids a second frontend service for the initial version. The API boundary allows a future TypeScript/Next.js frontend without replacing business rules. The Telegram webhook shares the web service and uses Telegram's HTTP API directly; optional polling is available for development. No AI or Redis dependency is included.
 
 ## Validation
 
@@ -49,11 +49,11 @@ python -m pytest -q
 node --check app/static/app.js
 ```
 
-Tests cover money rounding, compensation calculations, authentication, CSRF, salary/department isolation, request approvals, payroll partial payments/locking, duplicate attendance, overnight checkout, shift conflicts, Telegram signatures and single-use links, employee revocation, private documents, encrypted backup/recovery, scheduler deduplication, and persistent employee registration. Tests default to a temporary SQLite database; `TEST_DATABASE_URL` selects a disposable PostgreSQL database.
+Sixteen tests cover bot commands, webhook authentication, update deduplication, linked-user attendance, money rounding, compensation calculations, authentication, CSRF, salary/department isolation, request approvals, payroll partial payments/locking, duplicate attendance, overnight checkout, shift conflicts, Telegram signatures and single-use links, employee revocation, private documents, encrypted backup/recovery, scheduler deduplication, and persistent employee registration. Tests default to a temporary SQLite database; `TEST_DATABASE_URL` selects a disposable PostgreSQL database.
 
 ## Deployment
 
-See [Render setup](docs/render.md). Hosting has not been activated. The Blueprint contains a web service, PostgreSQL database, Telegram worker and report cron job. Importing it provisions billable resources; review plans in Render before importing. It does not contain production secrets or employee data.
+See [Render setup](docs/render.md). Hosting has not been activated. The Blueprint contains a web service and PostgreSQL database. Telegram commands share the web service; scheduled jobs require separate provisioning. Importing it provisions billable resources; review plans in Render before importing. It does not contain production secrets or employee data.
 
 ## Remaining production work
 

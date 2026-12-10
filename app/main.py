@@ -177,6 +177,7 @@ def attendance_action(action: str, request: Request):
     with engine.begin() as c:
         u,_=identity(request,c); fail(not u['employee_id'],'Link an employee profile first')
         scope(c,u,u['employee_id'])
+        c.execute(select(employees.c.id).where(employees.c.id==u['employee_id']).with_for_update()).first()
         open_row=c.execute(select(attendance).where(attendance.c.employee_id==u['employee_id'],attendance.c.check_out.is_(None))).mappings().first()
         if action=='in':
             fail(bool(open_row),'Already checked in',409)
@@ -368,3 +369,22 @@ def file_download(key: str, request: Request):
         if r['employee_id']: scope(c,u,r['employee_id'])
         log(c,u,'document_downloaded',key)
         return Response(base64.b64decode(decrypt(f['body'])),media_type=f['mime'],headers={'Content-Disposition':'attachment; filename="document"'})
+
+
+@app.post('/api/telegram/webhook')
+async def telegram_webhook(request: Request):
+    expected=os.environ.get('TELEGRAM_WEBHOOK_SECRET','')
+    provided=request.headers.get('x-telegram-bot-api-secret-token','')
+    if not expected or not hmac.compare_digest(provided,expected):
+        raise HTTPException(403,'Invalid webhook authentication')
+    url=os.environ.get('PUBLIC_URL','').rstrip('/')
+    if not url.startswith('https://'):
+        raise HTTPException(503,'Telegram public URL not configured')
+    from .bot import handle_update
+    event=await request.json()
+    if not isinstance(event,dict):
+        raise HTTPException(422,'Invalid Telegram update')
+    # Telegram executes this Bot API method directly from the authenticated webhook response.
+    # No unsolicited employee messages are queued by command handling.
+    reply=handle_update(event,url)
+    return reply or {'ok':True}
