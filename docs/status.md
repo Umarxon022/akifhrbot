@@ -12,7 +12,7 @@
 ## Live deployment checks
 
 - Vercel production deployment READY with a dedicated Neon PostgreSQL database in Frankfurt.
-- Health, static assets, MFA owner login, authenticated data access and unauthorized webhook rejection pass.
+- Health, static assets, owner login, authenticated data access and unauthorized webhook rejection pass.
 - A synthetic /help webhook returns the expected command response. Real Telegram user linking and attendance still need an employee acceptance test.
 - Telegram command catalog, webhook URL and Mini App menu configured and verified.
 
@@ -20,7 +20,7 @@
 
 - End-to-end Telegram employee linking, Mini App authentication and attendance from a real Telegram client.
 - PostgreSQL schema and basic production runtime are verified; concurrent row-lock/load testing remains pending.
-- Render creation was blocked by billing; the user switched to Vercel. Owner MFA enrollment on the user’s device, scheduled delivery and off-server backup scheduling remain pending.
+- Render creation was blocked by billing; the user switched to Vercel. Scheduled delivery and off-server backup scheduling remain pending.
 
 ## Simplified or incomplete against the full long-term brief
 
@@ -31,6 +31,6 @@
 - KPI, quality, tasks and recruitment have persistent records and state transitions. Advanced weighted KPI compensation, checklist templates, evidence reviews, recurring tasks, recruitment interview scheduling and onboarding/offboarding automation remain to implement.
 - Documents support encrypted PDF/image/text upload and authorization. Photo profile support, native Excel import/export, printable PDF payslips and bulk employee import remain to implement; CSV exports are available.
 - Reports include the dashboard, monthly payroll CSV and deterministic daily report records. Configurable schedules/recipients, weekly/monthly automated summaries and report templates remain to implement.
-- Monitoring integrations, configurable retention, automated off-server backups, production penetration testing, MFA self-enrollment/recovery UI, scalable encrypted object storage and concurrency/load tests remain production hardening work.
+- Monitoring integrations, configurable retention, automated off-server backups, production penetration testing, scalable encrypted object storage and concurrency/load tests remain production hardening work.
 
 No real payroll payment, employee outreach or production notification has been performed. This file deliberately distinguishes working initial modules from the full enterprise specification.

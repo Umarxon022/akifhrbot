@@ -110,7 +110,7 @@ MESSAGES={
     'no_open':('Ochiq davomat yozuvi topilmadi. Avval /checkin buyrug‘idan foydalaning.','Открытая запись не найдена. Сначала используйте /checkin.'),
     'checked_in':('Ishga kelishingiz qayd etildi. Ish yakunida /checkout ni bosing.','Начало работы отмечено. В конце работы нажмите /checkout.'),
     'checked_out':('Ishdan ketishingiz qayd etildi. Rahmat!','Окончание работы отмечено. Спасибо!'),
-    'manager':('Boshqaruv hisobingiz uchun saytga parol va 2FA bilan kiring.','Для аккаунта управления войдите на сайт с паролем и 2FA.'),
+    'manager':('Boshqaruv hisobingiz uchun saytga email va parol bilan kiring.','Для аккаунта управления войдите на сайт с электронной почтой и паролем.'),
     'unknown':('Buyruq topilmadi. /menu yoki /help dan foydalaning.','Команда не найдена. Используйте /menu или /help.'),
 }
 

@@ -21,20 +21,20 @@ Open http://127.0.0.1:8042. Demo accounts use `AkifDemo2026!`:
 - `manager@demo.akif.local`
 - `employee@demo.akif.local`
 
-Demo accounts and records are created only by the explicit seed command. Production rejects demo seeding, requires PostgreSQL and a private encryption key, and requires MFA for administrative login. Never reuse the demo database for real employee records.
+Demo accounts and records are created only by the explicit seed command. Production rejects demo seeding, requires PostgreSQL and a private encryption key, and uses email and password for administrative login. Never reuse the demo database for real employee records.
 
 ## Implemented
 
 - Database-backed dashboard: six summary cards, salary composition, six-month payroll chart, department expenses, actual payment records, approvals, attendance, KPI performance, upcoming shifts.
 - Employee and department creation/editing; archiving and employment status; search/filtering; CSV export.
 - Owner, director, HR, accountant, department manager, employee roles. Employee salary access is restricted to the authenticated employee. Managers see their own departments. Payroll operations are checked server-side.
-- Session cookies, CSRF tokens, scrypt password hashes, persistent login-attempt limits, TOTP verification, encrypted contact/profile fields and document bodies, audit trail, immediate employee access revocation.
+- Session cookies, CSRF tokens, scrypt password hashes, persistent login-attempt limits, encrypted contact/profile fields and document bodies, audit trail, immediate employee access revocation.
 - Check-in/out with duplicate prevention and overnight checkout, shift creation with overlap detection.
 - Fixed, hourly, daily, shift, commission and hybrid calculation. Money uses integer tiyin and deterministic rounding. Versioned configurable tax basis points; no assumed Uzbekistan tax rate. Evidence note required for calculation.
 - Draft → review → approval → recorded partial payments → lock. Overpayments and duplicate references are rejected. Reopening requires owner authorization and an audit reason. This app records confirmed external payments; it does not transfer money.
 - HR request approval workflow, tasks, KPI targets/results, quality records and approvals, recruitment stage workflow, encrypted document upload/download, announcements.
 - Uzbek/Russian interface and responsive Mini App at `/mini`.
-- Telegram webhook, 16 Uzbek/Russian private-chat commands, one-time account linking, signed and time-limited Mini App authentication. Administrator accounts use the web login with MFA.
+- Telegram webhook, 16 Uzbek/Russian private-chat commands, one-time account linking, signed and time-limited Mini App authentication. Administrator accounts use the web login with email and password.
 - Scheduled daily report records and shift/task/document reminders; persistent notification outbox and bounded retries. Notification delivery is disabled by default.
 - Encrypted backup and empty-database recovery commands; automated tests; Dockerfile; validated Render Blueprint.
 

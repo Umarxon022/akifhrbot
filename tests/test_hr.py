@@ -206,3 +206,20 @@ def test_webhook_authentication_and_replay(monkeypatch):
     assert first.status_code==200 and first.json()['method']=='sendMessage'
     second=c.post('/api/telegram/webhook',json=event,headers=headers)
     assert second.status_code==200 and second.json()=={'ok':True}
+
+@pytest.mark.parametrize('stored_totp', [None, 'legacy-encrypted-secret'])
+def test_production_admin_password_login(monkeypatch, stored_totp):
+    import app.main as main
+    from app.security import password_hash
+    monkeypatch.setattr(main, 'PRODUCTION', True)
+    email='password-only-'+str(bool(stored_totp)).lower()+'@test.akif.local'
+    with engine.begin() as con:
+        con.execute(users.insert().values(id=email, email=email, name='Admin test', role='owner',
+            password=password_hash('TestPassword123!'), totp=stored_totp, active=1))
+    c=TestClient(app, base_url='https://testserver')
+    assert c.post('/api/login', json={'email':email,'password':'wrong'}).status_code==401
+    assert c.post('/api/login', json={'email':email,'password':'TestPassword123!'}).status_code==200
+    assert c.get('/api/me').json()['role']=='owner'
+    with engine.begin() as con:
+        con.execute(update(users).where(users.c.email==email).values(active=0))
+    assert c.post('/api/login', json={'email':email,'password':'TestPassword123!'}).status_code==401

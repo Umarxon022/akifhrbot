@@ -3,7 +3,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from contextlib import asynccontextmanager
-import pyotp
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -88,18 +87,16 @@ def session_response(c, u):
 async def login(request: Request):
     b = await request.json()
     with engine.begin() as c:
-        # Persistent rate limit survives process restarts; no password or OTP is logged.
+        # Persistent rate limit survives process restarts; no password is logged.
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat()
         target = str(b.get('email','')).lower()[:200]
         count = c.execute(select(func.count()).select_from(audit).where(audit.c.action=='login_failed', audit.c.target==target, audit.c.at>cutoff)).scalar()
         fail(count >= 10, 'Too many attempts. Retry in 15 minutes.', 429)
         u = c.execute(select(users).where(users.c.email==target, users.c.active==1)).mappings().first()
         valid = bool(u and verify_password(str(b.get('password',''))[:1024], u['password']))
-        if valid and u['totp']: valid = pyotp.TOTP(decrypt(u['totp'])).verify(str(b.get('otp','')), valid_window=1)
-        if valid and PRODUCTION and u['role'] != 'employee' and not u['totp']: valid = False
         if not valid:
             log(c, {'id':'anonymous'}, 'login_failed', target)
-            return JSONResponse({'detail':'Invalid credentials or verification code'}, status_code=401)
+            return JSONResponse({'detail':'Invalid credentials'}, status_code=401)
         return session_response(c, u)
 @app.post('/api/logout')
 def logout(request: Request):
@@ -341,7 +338,7 @@ async def telegram_login(request: Request):
     with engine.begin() as c:
         u=c.execute(select(users).where(users.c.telegram_id==str(tg['id']),users.c.active==1)).mappings().first()
         fail(not u,'Link your Telegram account in settings first',403)
-        fail(u['role']!='employee','Use the administration login with MFA',403)
+        fail(u['role']!='employee','Use the administration login with email and password',403)
         return session_response(c,u)
 
 @app.post('/api/documents/{key}/upload')
