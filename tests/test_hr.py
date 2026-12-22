@@ -223,3 +223,31 @@ def test_production_admin_password_login(monkeypatch, stored_totp):
     with engine.begin() as con:
         con.execute(update(users).where(users.c.email==email).values(active=0))
     assert c.post('/api/login', json={'email':email,'password':'TestPassword123!'}).status_code==401
+
+
+def test_initial_roster(monkeypatch):
+    from sqlalchemy import create_engine
+    from app import main
+    from app.db import meta
+    from sqlalchemy.pool import StaticPool
+    db = create_engine('sqlite://', poolclass=StaticPool, connect_args={'check_same_thread':False})
+    meta.create_all(db)
+    with engine.connect() as src, db.begin() as dest:
+        for u in src.execute(select(users).where(users.c.role.in_(['owner','hr']))).mappings():
+            dest.execute(users.insert().values(**dict(u, employee_id=None)))
+    monkeypatch.setattr(main,'engine',db)
+    owner, hr = client(), client('hr')
+    item = dict(name='A', department='Clinic', position='Nurse', phone='123',
+                earned=100, advance=120, balance=-20, source='sheet 1', day='12', night='')
+    payload = dict(period='2026-11', rows=[item,item])
+    url = '/api/initial-roster'
+    assert hr.post(url,json=payload).status_code==403
+    assert owner.post(url,json=payload).status_code==422
+    payload['rows'].pop()
+    assert owner.post(url,json=payload).json()=={'count':1}
+    assert owner.post(url,json=payload).status_code==409
+    assert hr.get('/api/data').json()['payroll']==[]
+    data = owner.get('/api/data').json()
+    assert data['employees'][0]['phone']=='123'
+    assert data['payroll'][0]['data']['balance']==-20
+    assert not data['payments']

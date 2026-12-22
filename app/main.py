@@ -385,3 +385,49 @@ async def telegram_webhook(request: Request):
     # No unsolicited employee messages are queued by command handling.
     reply=handle_update(event,url)
     return reply or {'ok':True}
+
+
+@app.post('/api/initial-roster')
+async def initial_roster(request: Request):
+    from .roster import Roster
+    from pydantic import ValidationError
+    body = await request.json()
+    with engine.begin() as c:
+        u, _ = identity(request, c)
+        require(u, ('owner',))
+        try:
+            batch = Roster.model_validate(body)
+        except ValidationError:
+            raise HTTPException(422, 'Invalid roster fields')
+        if c.dialect.name == 'postgresql':
+            c.execute(text('LOCK TABLE employees IN SHARE ROW EXCLUSIVE MODE'))
+        fail(c.execute(select(employees.c.id).limit(1)).first() is not None,
+             'Initial roster requires an empty employee directory', 409)
+        deps = {d.name: d.id for d in c.execute(select(departments))}
+        seen = set()
+        for item in batch.rows:
+            name = ' '.join(item.name.casefold().split())
+            fail(name in seen or item.earned - item.advance != item.balance,
+                 'Duplicate name or inconsistent balance')
+            seen.add(name)
+            if item.department not in deps:
+                deps[item.department] = uid()
+                c.execute(departments.insert().values(id=deps[item.department], name=item.department))
+            employee_id = uid()
+            c.execute(employees.insert().values(
+                id=employee_id, name=item.name, department_id=deps[item.department],
+                position=item.position, phone=encrypt(item.phone), start_date='',
+                status='active', base=0, method='commission' if item.doctor else 'monthly',
+                details=encrypt('{}')))
+            data = item.model_dump(exclude={'name','position','phone','department'})
+            if item.doctor is not None:
+                fail(set(item.doctor) != {'receipts','share','duty','inpatient','bonus','expenses'}
+                     or any(abs(v)>10**14 for v in item.doctor.values()), 'Invalid doctor details')
+                data.update(commission=item.doctor['share'] + item.doctor['inpatient'],
+                            allowance=item.doctor['duty'], bonus=item.doctor['bonus'])
+            data['basic'] = item.earned - sum(data.get(k,0) for k in ('commission','allowance','bonus'))
+            c.execute(payroll.insert().values(
+                id=uid(), employee_id=employee_id, period=batch.period, status='imported',
+                net=item.earned, data=dump(data), created_by=u['id']))
+        log(c, u, 'initial_roster', batch.period, {'count':len(seen)})
+        return {'count':len(seen)}
