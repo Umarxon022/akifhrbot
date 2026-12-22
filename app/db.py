@@ -37,3 +37,11 @@ employee_invites = Table('employee_invites', meta,
     Column('code_hash', String, unique=True, nullable=False),
     Column('secret', Text, nullable=False),
     Column('expires', BigInteger, nullable=False))
+
+phone_challenges = Table('phone_challenges', meta,
+    Column('id', String, primary_key=True),
+    Column('telegram_id', String, nullable=False),
+    Column('employee_id', ForeignKey('employees.id'), nullable=False),
+    Column('created', BigInteger, nullable=False),
+    Column('secret', Text),
+    Column('attempts', Integer, nullable=False, default=0))

@@ -4,7 +4,7 @@ import secrets
 import uuid
 from collections import Counter
 from sqlalchemy import delete, select, update
-from .db import employees, links, sessions, settings, telegram_pairings, users
+from .db import employees, links, sessions, settings, telegram_pairings, users, phone_challenges
 from .security import decrypt, password_hash
 
 
@@ -56,6 +56,8 @@ def attach(c, employee, account, tg):
         c.execute(users.insert().values(id=key, employee_id=employee['id'],
             name=employee['name'], role='employee', telegram_id=tg,
             email=key+'@telegram.invalid', password=password_hash(secrets.token_urlsafe(32))))
+    c.execute(update(phone_challenges).where((phone_challenges.c.telegram_id==tg) |
+              (phone_challenges.c.employee_id==employee['id'])).values(secret=None))
     c.execute(delete(telegram_pairings).where(telegram_pairings.c.telegram_id == tg))
     c.execute(delete(links).where(links.c.user_id == key))
     c.execute(delete(sessions).where(sessions.c.user_id == key))
@@ -73,7 +75,13 @@ def self_contact(c, message):
     number = normalize(contact.get('phone_number'), local=False)
     if not number:
         return None
+    return verified_number(c, sender, number)
+
+
+def verified_number(c, sender, number, expected_id=None):
     eid = roster_matches(c).get(number)
+    if expected_id and expected_id != eid:
+        return None
     if not eid or c.execute(select(users.c.id).where(users.c.telegram_id==str(sender))).first():
         return None
     employee = c.execute(select(employees).where(employees.c.id==eid)).mappings().one()

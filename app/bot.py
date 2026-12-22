@@ -11,9 +11,10 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import select, update, delete
 from sqlalchemy.exc import IntegrityError
-from .db import engine, users, employees, links, settings, audit, attendance, now, telegram_updates, telegram_pairings
+from .db import engine, users, employees, links, settings, audit, attendance, now, telegram_updates, telegram_pairings, employee_invites
 from .security import digest
-from .phone_link import self_contact
+from .phone_link import self_contact, normalize
+from . import phone_login
 
 MENU=['👤 Mening profilim','🕒 Davomat','💰 Ish haqim','📅 Ish jadvalim','📊 Mening KPI','📋 Vazifalarim','📝 Arizalar',"📢 E’lonlar",'📄 Hujjatlar','⚙️ Sozlamalar']
 MENU_RU=['👤 Мой профиль','🕒 Посещаемость','💰 Моя зарплата','📅 Мой график','📊 Мои KPI','📋 Мои задачи','📝 Заявки','📢 Объявления','📄 Документы','⚙️ Настройки']
@@ -107,6 +108,10 @@ def record_attendance(c,user,action):
 
 MESSAGES={
     'welcome':('AKIF HR ga xush kelibsiz! Telefon raqamingizni ulashing. Raqam xodimlar ro‘yxatida bo‘lsa, hisobingiz avtomatik bog‘lanadi. Raqamingiz ro‘yxatda bo‘lmasa, «Kodni kiritish» tugmasini bosing.','Добро пожаловать в AKIF HR! Поделитесь своим номером для автоматической привязки. Если номера нет в списке сотрудников, нажмите «Ввести код».'),
+    'phone_intro':('AKIF HR ga xush kelibsiz! Telefon raqamingizni +998 bilan yozing. Telegram orqali kelgan 6 xonali AKIF kodini shu yerga kiriting. Yoki raqamingizni tugma orqali ulashing.','Добро пожаловать в AKIF HR! Напишите свой номер с +998 и введите здесь 6-значный код AKIF из Telegram. Также можно поделиться номером кнопкой ниже.'),
+    'confirm_phone':('Telefon raqamingizni tasdiqlash uchun «📱 Telefon raqamimni ulash» tugmasini bosing. Raqamingiz AKIF ro‘yxatida bo‘lsa, darhol kirasiz.','Для подтверждения нажмите «📱 Поделиться номером». Если ваш номер есть в списке AKIF, вы сразу войдёте.'),
+    'check_phone':('Agar raqam AKIF ro‘yxatida bo‘lsa, Telegram orqali kelgan 6 xonali AKIF kodini shu yerga yozing. Kod 5 daqiqa amal qiladi. Telegram akkauntingizga kirish kodini yubormang. Kod kelmasa, raqamingizni tugma orqali ulashing.','Если номер есть в списке AKIF, введите здесь 6-значный код AKIF из Telegram. Код действует 5 минут. Не отправляйте код входа в сам Telegram. Если код не пришёл, поделитесь номером кнопкой ниже.'),
+    'otp_error':('AKIF kodi xato yoki eskirgan. Raqamingizni qayta yozing yoki tugma orqali ulashing.','Код AKIF неверный или истёк. Введите номер заново или поделитесь им кнопкой ниже.'),
     'share':('📱 Telefon raqamimni ulash','📱 Поделиться номером'),
     'manual':('🔑 Kodni kiritish','🔑 Ввести код'),
     'no_match':('Hisob avtomatik bog‘lanmadi. Quyidagi tugma orqali o‘z raqamingizni ulashing. Raqamingiz ro‘yxatda bo‘lmasa, «Kodni kiritish» tugmasini bosing. Raqam o‘zgargan bo‘lsa, rahbarga murojaat qiling.','Не удалось привязать аккаунт. Поделитесь своим номером через кнопку ниже. Если номера нет в списке, нажмите «Ввести код». Если номер изменился, обратитесь к руководителю.'),
@@ -164,9 +169,26 @@ def build_reply(c,message,url):
             result['text']=msg('invalid_link');return result
     user=active_user(c,sender['id'])
     entry = value.removeprefix('/code ').strip()
+    phone_prompt = None
+    safe = not any(k in message for k in ('forward_origin','forward_date','forward_from','via_bot','sender_chat','forward_sender_name'))
+    number = normalize(value)
+    # Preserve previously issued 12-digit invitations beginning with 998.
+    if not user and number and not value.startswith('+') and re.sub(r'[ -]', '', value)==number:
+        if c.scalar(select(employee_invites.c.employee_id).where(employee_invites.c.code_hash==digest(number))):
+            number=None
+    if not user and number:
+        phone_prompt = phone_login.request_code(c,sender['id'],number) if safe else 'confirm_phone'
+    elif not user and re.fullmatch('[0-9]{6}',entry):
+        account_id = phone_login.verify(c,sender['id'],entry) if safe else None
+        if account_id:
+            user = active_user(c,sender['id'])
+            audit_event(c,account_id,'telegram_gateway_linked',user['employee_id'])
+            linked = True
+            command = 'menu'
+        else:
+            phone_prompt = 'otp_error' if phone_login.enabled() else 'confirm_phone'
     attempt = bool(re.fullmatch(r'[0-9][0-9 -]{5,24}', entry)) or value.startswith('/code ')
-    if not user and attempt:
-        safe = not any(k in message for k in ('forward_origin','forward_date','forward_from','via_bot','sender_chat'))
+    if not user and not phone_prompt and attempt:
         account_id = redeem(c,sender['id'],entry) if safe else None
         if account_id=='limited':
             result['text']=msg('limited')
@@ -190,8 +212,9 @@ def build_reply(c,message,url):
         if c.execute(select(users.c.id).where(users.c.telegram_id==str(sender['id']))).first():
             result.update(text=msg('waiting'),reply_markup={'remove_keyboard':True})
             return result
-        text = msg('no_match' if 'contact' in message else 'welcome')
-        if command=='code':
+        text = msg(phone_prompt or ('no_match' if 'contact' in message else
+                   'phone_intro' if phone_login.enabled() else 'welcome'))
+        if command=='code' and not phone_prompt:
             text = msg('enter')
         result.update(text=text,reply_markup={'keyboard':[
             [{'text':msg('share'),'request_contact':True}],

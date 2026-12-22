@@ -24,6 +24,8 @@ def issue(c, eid, replace=False):
         return dict(code=decrypt(item['secret']), expires=item['expires'])
     cancel(c,eid)
     code = f'{secrets.randbelow(10**12):012d}'
+    while code.startswith('998'):
+        code = f'{secrets.randbelow(10**12):012d}'
     expires = now + 7*86400
     c.execute(employee_invites.insert().values(employee_id=eid,
         code_hash=digest(code), secret=encrypt(code), expires=expires))
