@@ -31,3 +31,9 @@ telegram_pairings = Table('telegram_pairings', meta,
     Column('telegram_id', String, primary_key=True),
     Column('code_hash', String, unique=True, nullable=False),
     Column('expires', BigInteger, nullable=False))
+
+employee_invites = Table('employee_invites', meta,
+    Column('employee_id', ForeignKey('employees.id'), primary_key=True),
+    Column('code_hash', String, unique=True, nullable=False),
+    Column('secret', Text, nullable=False),
+    Column('expires', BigInteger, nullable=False))

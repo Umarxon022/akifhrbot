@@ -1,5 +1,6 @@
 """Private-chat Telegram commands shared by webhook and optional polling transports."""
-import secrets
+import re
+from .invites import redeem
 import json
 import os
 import time
@@ -105,11 +106,13 @@ def record_attendance(c,user,action):
     return 'checked_in' if action=='checkin' else 'checked_out'
 
 MESSAGES={
-    'welcome':('AKIF HR ga xush kelibsiz! Telefon raqamingizni ulashing. Raqam xodimlar ro‘yxatida bo‘lsa, hisobingiz avtomatik bog‘lanadi. Raqamingiz ro‘yxatda bo‘lmasa, «Kod olish» tugmasini bosing.','Добро пожаловать в AKIF HR! Поделитесь своим номером для автоматической привязки. Если номера нет в списке сотрудников, нажмите «Получить код».'),
+    'welcome':('AKIF HR ga xush kelibsiz! Telefon raqamingizni ulashing. Raqam xodimlar ro‘yxatida bo‘lsa, hisobingiz avtomatik bog‘lanadi. Raqamingiz ro‘yxatda bo‘lmasa, «Kodni kiritish» tugmasini bosing.','Добро пожаловать в AKIF HR! Поделитесь своим номером для автоматической привязки. Если номера нет в списке сотрудников, нажмите «Ввести код».'),
     'share':('📱 Telefon raqamimni ulash','📱 Поделиться номером'),
-    'manual':('🔑 Kod olish','🔑 Получить код'),
-    'no_match':('Hisob avtomatik bog‘lanmadi. Quyidagi tugma orqali o‘z raqamingizni ulashing. Raqamingiz ro‘yxatda bo‘lmasa, «Kod olish» tugmasini bosing. Raqam o‘zgargan bo‘lsa, rahbarga murojaat qiling.','Не удалось привязать аккаунт. Поделитесь своим номером через кнопку ниже. Если номера нет в списке, нажмите «Получить код». Если номер изменился, обратитесь к руководителю.'),
-    'unlinked':('AKIF HR ga xush kelibsiz! Shaxsiy kodingiz — {code}\n\nKodni 10 daqiqa ichida faqat AKIF rahbariga shaxsan ko‘rsating. Tasdiqlangach, /salary yoki /profile ni bosing. Yangi kod uchun /code.','Добро пожаловать в AKIF HR! Ваш код — {code}\n\nВ течение 10 минут покажите код лично руководителю AKIF. После подтверждения нажмите /salary или /profile. Новый код — /code.'),
+    'manual':('🔑 Kodni kiritish','🔑 Ввести код'),
+    'no_match':('Hisob avtomatik bog‘lanmadi. Quyidagi tugma orqali o‘z raqamingizni ulashing. Raqamingiz ro‘yxatda bo‘lmasa, «Kodni kiritish» tugmasini bosing. Raqam o‘zgargan bo‘lsa, rahbarga murojaat qiling.','Не удалось привязать аккаунт. Поделитесь своим номером через кнопку ниже. Если номера нет в списке, нажмите «Ввести код». Если номер изменился, обратитесь к руководителю.'),
+    'enter':('AKIF bergan 12 xonali shaxsiy kirish kodini shu chatga yozing. Kod bir marta ishlaydi. Telegram SMS kodini yubormang.','Введите здесь личный 12-значный код от AKIF. Он действует один раз. Не отправляйте SMS-код Telegram.'),
+    'bad_code':('Kod noto‘g‘ri, ishlatilgan yoki muddati tugagan. AKIF bergan 12 xonali kodni tekshiring.','Код неверный, использован или истёк. Проверьте 12-значный код от AKIF.'),
+    'limited':('15 daqiqadan keyin qayta urinib ko‘ring.','Повторите попытку через 15 минут.'),
     'waiting':('Hisob hali bog‘lanmagan. Bog‘lash uchun /start ni bosing.','Для привязки аккаунта нажмите /start.'),
     'invalid_link':('Bog‘lash kodi yaroqsiz yoki eskirgan. Sozlamalardan yangi kod oling.','Код привязки недействителен или истёк. Получите новый код в настройках.'),
     'linked':('Hisobingiz muvaffaqiyatli bog‘landi. Quyidagi menyudan foydalaning.','Аккаунт успешно привязан. Используйте меню ниже.'),
@@ -133,7 +136,7 @@ def build_reply(c,message,url):
         value = '/contact'
     if not value:
         return None
-    if value in MESSAGES['manual']:
+    if value in (*MESSAGES['manual'],'🔑 Kod olish','🔑 Получить код'):
         value = '/code'
     command=value.split()[0].split('@')[0].lstrip('/').lower()
     key='telegram_language_'+str(sender['id'])
@@ -160,6 +163,22 @@ def build_reply(c,message,url):
         if not linked:
             result['text']=msg('invalid_link');return result
     user=active_user(c,sender['id'])
+    entry = value.removeprefix('/code ').strip()
+    attempt = bool(re.fullmatch(r'[0-9][0-9 -]{5,24}', entry)) or value.startswith('/code ')
+    if not user and attempt:
+        safe = not any(k in message for k in ('forward_origin','forward_date','forward_from','via_bot','sender_chat'))
+        account_id = redeem(c,sender['id'],entry) if safe else None
+        if account_id=='limited':
+            result['text']=msg('limited')
+            return result
+        if not account_id:
+            audit_event(c,str(sender['id']),'invite_failed','telegram')
+            result['text']=msg('bad_code')
+            return result
+        user=active_user(c,sender['id'])
+        audit_event(c,account_id,'telegram_code_linked',user['employee_id'])
+        linked=True
+        command='menu'
     if not user and 'contact' in message:
         account_id = self_contact(c, message)
         if account_id:
@@ -173,14 +192,7 @@ def build_reply(c,message,url):
             return result
         text = msg('no_match' if 'contact' in message else 'welcome')
         if command=='code':
-            stamp = int(time.time())
-            code = str(secrets.randbelow(90_000_000) + 10_000_000)
-            c.execute(delete(telegram_pairings).where(
-                (telegram_pairings.c.expires<=stamp) |
-                (telegram_pairings.c.telegram_id==str(sender['id']))))
-            c.execute(telegram_pairings.insert().values(telegram_id=str(sender['id']),
-                      code_hash=digest(code), expires=stamp+600))
-            text = msg('unlinked').format(code=code[:4]+' '+code[4:])
+            text = msg('enter')
         result.update(text=text,reply_markup={'keyboard':[
             [{'text':msg('share'),'request_contact':True}],
             [{'text':msg('manual')}]],'resize_keyboard':True})

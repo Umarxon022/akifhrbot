@@ -7,3 +7,12 @@
 .mini .card+.card{margin-top:16px}
 .mini .card-body{overflow-wrap:anywhere}
 .mini pre{white-space:pre-wrap;overflow-wrap:anywhere}
+.invite-card{display:grid;gap:6px;padding:18px;border:1px dashed #87968f;border-radius:10px;margin:10px 0;break-inside:avoid;color:#16271c}
+.invite-card strong{font:700 23px monospace;letter-spacing:1px}
+#invite-print{display:none}
+@media print{
+ body:has(#invite-print)>:not(#invite-print){display:none!important}
+ body:has(#invite-print){background:white;margin:0}
+ #invite-print{display:block}
+ #invite-print .invite-card{display:inline-grid;width:48%;margin:1%;vertical-align:top;font-size:11pt;gap:1.5mm;padding:4mm}
+}

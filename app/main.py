@@ -11,7 +11,8 @@ from sqlalchemy.exc import IntegrityError
 from .db import *
 from .security import *
 from .domain import calculate, money
-from .phone_link import attach, eligible, normalize, require_manual, roster_matches
+from . import invites
+from .phone_link import eligible, normalize, require_manual, roster_matches
 
 ADMIN = ('owner', 'director', 'hr')
 FINANCE = ('owner', 'accountant', 'director')
@@ -181,6 +182,9 @@ async def employee_save(request: Request):
         previous = decrypt(old['phone']) if old and old['phone'] else ''
         if u['role']!='owner' and normalize(previous)!=normalize(b.get('phone','')):
             require_manual(c, key)
+        if old and (old['name']!=values['name'] or normalize(previous)!=normalize(b.get('phone',''))
+                    or values['status'] not in invites.ACTIVE):
+            invites.cancel(c,key)
         if old: c.execute(update(employees).where(employees.c.id==key).values(**values))
         else: c.execute(employees.insert().values(id=key,**values))
         log(c,u,'employee_saved',key)
@@ -327,6 +331,7 @@ async def user_save(request: Request):
             if old['employee_id']!=values['employee_id'] or old['role']!=role or not values['active']:
                 if old['employee_id'] and old['role']=='employee':
                     require_manual(c, old['employee_id'])
+                    invites.cancel(c,old['employee_id'])
                 values['telegram_id']=None
                 c.execute(delete(links).where(links.c.user_id==key))
             c.execute(update(users).where(users.c.id==key).values(**values)); c.execute(delete(sessions).where(sessions.c.user_id==key))
@@ -466,7 +471,7 @@ async def pair_employee(employee_id: str, action: str, request: Request):
     with engine.begin() as c:
         owner, _ = identity(request, c)
         require(owner, ('owner',))
-        if action=='link':
+        if action in ('code','replace'):
             fail(employee_id in roster_matches(c).values(), 'Use Telegram Share Contact for this employee', 409)
         employee = c.execute(select(employees).where(
             employees.c.id == employee_id).with_for_update()).mappings().first()
@@ -479,28 +484,45 @@ async def pair_employee(employee_id: str, action: str, request: Request):
             fail(not account or not account['telegram_id'], 'No linked account', 409)
             key = account['id']
             require_manual(c, employee_id)
+            invites.cancel(c,employee_id)
             c.execute(update(users).where(users.c.id==key).values(telegram_id=None))
             c.execute(delete(telegram_pairings).where(
                 telegram_pairings.c.telegram_id==account['telegram_id']))
-        elif action == 'link':
-            fail(employee['status'] in ('suspended','terminated','resigned'), 'Inactive employee', 403)
+        elif action in ('code','replace'):
+            fail(employee['status'] not in invites.ACTIVE, 'Inactive employee', 403)
             fail(account and (not account['active'] or account['telegram_id']),
                  'Account disabled or already linked', 409)
-            code = ''.join(str(body.get('code','')).split())
-            fail(len(code)!=8 or not code.isascii() or not code.isdigit(), 'Invalid code')
-            pending = c.execute(select(telegram_pairings).where(
-                telegram_pairings.c.code_hash==digest(code),
-                telegram_pairings.c.expires>int(time.time())).with_for_update()).mappings().first()
-            fail(not pending, 'Invalid or expired code', 422)
-            tg = pending['telegram_id']
-            fail(c.execute(select(users.c.id).where(users.c.telegram_id==tg)).first(),
-                 'Telegram account already linked', 409)
-            consumed = c.execute(delete(telegram_pairings).where(telegram_pairings.c.code_hash==digest(code)))
-            fail(consumed.rowcount != 1, 'Code already used', 409)
-            key = attach(c, employee, account, tg)
+            log(c,owner,'employee_invite_'+action,employee_id)
+            return invites.issue(c,employee_id,replace=action=='replace')
         else:
             raise HTTPException(404, 'Unknown action')
         c.execute(delete(links).where(links.c.user_id==key))
         c.execute(delete(sessions).where(sessions.c.user_id==key))
         log(c, owner, 'employee_telegram_'+action, employee_id)
     return {'ok':True}
+
+
+@app.post('/api/telegram/invitations')
+async def invitations(request: Request):
+    body = await request.json()
+    with engine.begin() as c:
+        owner, _ = identity(request, c)
+        require(owner, ('owner',))
+        automatic = set(roster_matches(c).values())
+        accounts = c.execute(select(users).where(users.c.role=='employee')).mappings().all()
+        blocked = {a['employee_id'] for a in accounts if not a['active'] or a['telegram_id']}
+        seen = set()
+        for a in accounts:
+            if a['employee_id'] in seen:
+                blocked.add(a['employee_id'])
+            seen.add(a['employee_id'])
+        cards = []
+        for e in c.execute(select(employees).where(employees.c.status.in_(invites.ACTIVE))
+                           .order_by(employees.c.name)).mappings():
+            if e['id'] in automatic or e['id'] in blocked:
+                continue
+            cards.append(dict(id=e['id'],name=e['name'],position=e['position'],
+                              **invites.issue(c,e['id'])))
+        printing = body.get('print') is True
+        log(c,owner,'invites_print' if printing else 'invites_prepare','telegram',{'count':len(cards)})
+        return {'count':len(cards),'cards':cards if printing else []}

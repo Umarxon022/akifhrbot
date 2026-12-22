@@ -253,19 +253,17 @@ def test_initial_roster(monkeypatch):
     assert not data['payments']
 
 
-def test_owner_pairing_and_private_mini_sessions(monkeypatch):
+def test_employee_codes_and_private_mini_sessions(monkeypatch):
     import re
     from app.bot import build_reply
-    from app.db import telegram_pairings
+    from app.db import employee_invites
     token='unit-test-bot'
     monkeypatch.setenv('TELEGRAM_BOT_TOKEN',token)
     owner=client()
-    def code_for(tg):
+    def send(tg, text, **extra):
         with engine.begin() as c:
-            reply=build_reply(c,{'from':{'id':tg},'chat':{'id':tg,'type':'private'},
-                                'text':'/code'},'https://example.test')
-            assert reply['protect_content']
-            return re.search(r'\d{4} \d{4}',reply['text']).group()
+            return build_reply(c,{'from':{'id':tg},'chat':{'id':tg,'type':'private'},
+                                  'text':text,**extra},'https://example.test')
     def login(tg):
         fields={'auth_date':str(int(time.time())),'user':json.dumps({'id':tg})}
         key=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
@@ -273,15 +271,26 @@ def test_owner_pairing_and_private_mini_sessions(monkeypatch):
         return owner.post('/api/telegram/login',json={'init_data':urlencode(fields)})
     path='/api/telegram/employees/'
     assert login(701).status_code==403
-    code=code_for(701)
-    assert client('hr').post(path+'emp-2/link',json={'code':code}).status_code==403
+    assert '12' in send(701,'/code')['text']
+    assert client('hr').post(path+'emp-2/code',json={}).status_code==403
+    assert client('hr').post('/api/telegram/invitations',json={'print':True}).status_code==403
+    batch=owner.post('/api/telegram/invitations',json={}).json()
+    assert batch['count']>0 and not batch['cards']
+    cards=owner.post('/api/telegram/invitations',json={'print':True}).json()['cards']
+    code=next(x['code'] for x in cards if x['id']=='emp-2')
+    assert code==owner.post(path+'emp-2/code',json={}).json()['code']
     with engine.begin() as c:
-        c.execute(update(telegram_pairings).where(telegram_pairings.c.telegram_id=='701').values(expires=0))
-    assert owner.post(path+'emp-2/link',json={'code':code}).status_code==422
+        c.execute(update(employee_invites).where(employee_invites.c.employee_id=='emp-2').values(expires=0))
+    assert 'web_app' not in str(send(701,code))
     for tg,eid in [(701,'emp-2'),(702,'emp-3')]:
-        code=code_for(tg)
-        assert owner.post(path+eid+'/link',json={'code':code}).status_code==200
-        assert owner.post(path+'emp-4/link',json={'code':code}).status_code==422
+        old=owner.post(path+eid+'/code',json={}).json()['code']
+        code=owner.post(path+eid+'/replace',json={}).json()['code']
+        assert 'web_app' not in str(send(tg,old))
+        assert 'web_app' not in str(send(tg,code,forward_origin={'type':'user'}))
+        assert login(tg).status_code==403
+        assert 'web_app' in str(send(tg,code[:4]+' '+code[4:8]+' '+code[8:]))
+        assert 'web_app' not in str(send(703,code))
+        assert login(703).status_code==403
         res=login(tg)
         assert res.status_code==200 and 'set-cookie' not in res.headers
         headers={'x-mini-session':res.json()['session'],'x-csrf-token':res.json()['csrf']}
@@ -291,7 +300,7 @@ def test_owner_pairing_and_private_mini_sessions(monkeypatch):
         assert {p['employee_id'] for p in data['payroll']}=={eid}
         assert {p['payroll_id'] for p in data['payments']} <= {p['id'] for p in data['payroll']}
         assert owner.get('/api/users',headers=headers).status_code==403
-        assert owner.post(path+'emp-4/link',headers=headers,json={'code':code}).status_code==403
+        assert owner.post(path+'emp-4/code',headers=headers,json={'code':code}).status_code==403
         assert owner.get('/api/me').json()['role']=='owner'
         assert owner.post(path+eid+'/unlink',json={}).status_code==200
         assert owner.get('/api/data',headers=headers).status_code==401
@@ -329,7 +338,7 @@ def test_contact_linking_and_revocation():
     assert not linked()
     with engine.begin() as c:
         c.execute(update(employees).where(employees.c.id==other).values(phone=encrypt('')))
-    assert owner.post(path+'/link',json={'code':'12345678'}).status_code==409
+    assert owner.post(path+'/code',json={}).status_code==409
     assert event(kind='group') is None
     event(contact={'phone_number':number,'user_id':892})
     event(contact={'phone_number':number})
@@ -353,3 +362,12 @@ def test_contact_linking_and_revocation():
     assert owner.post(path+'/unlink',json={}).status_code==200
     event()
     assert not linked()
+
+
+def test_invitation_attempt_limit():
+    from app.bot import build_reply
+    with engine.begin() as c:
+        for _ in range(6):
+            reply=build_reply(c,{'from':{'id':9811},'chat':{'id':9811,'type':'private'},
+                                  'text':'0000 0000 0000'},'https://example.test')
+        assert '15 daqiqa' in reply['text']
