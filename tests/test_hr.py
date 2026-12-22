@@ -158,7 +158,7 @@ def test_bot_welcome_language_groups_and_help():
         return {'update_id':900000+i,'message':{'from':{'id':998811,'language_code':'ru'},'chat':{'id':998811,'type':kind},'text':text}}
     result=handle_update(event(1,'/start'),'https://example.test')
     assert 'xush kelibsiz' in result['text'] # Uzbek is default, even for a Russian Telegram client.
-    assert result['reply_markup']['remove_keyboard']
+    assert result['reply_markup']['keyboard'][0][0]['request_contact']
     result=handle_update(event(2,'/help'),'https://example.test')
     assert '/salary' in result['text'] and '/checkin' in result['text']
     assert handle_update(event(3,'/salary','group'),'https://example.test') is None
@@ -263,7 +263,7 @@ def test_owner_pairing_and_private_mini_sessions(monkeypatch):
     def code_for(tg):
         with engine.begin() as c:
             reply=build_reply(c,{'from':{'id':tg},'chat':{'id':tg,'type':'private'},
-                                'text':'/start connect'},'https://example.test')
+                                'text':'/code'},'https://example.test')
             assert reply['protect_content']
             return re.search(r'\d{4} \d{4}',reply['text']).group()
     def login(tg):
@@ -296,3 +296,60 @@ def test_owner_pairing_and_private_mini_sessions(monkeypatch):
         assert owner.post(path+eid+'/unlink',json={}).status_code==200
         assert owner.get('/api/data',headers=headers).status_code==401
         assert login(tg).status_code==403
+
+
+def test_contact_linking_and_revocation():
+    from app.bot import build_reply
+    from app.phone_link import normalize
+    from app.security import encrypt
+    from app.db import telegram_pairings
+    assert normalize('90 654-32-10') == '998906543210'
+    assert normalize('+998 (90) 654-32-10') == '998906543210'
+    assert normalize('906543210', local=False) is None
+    assert normalize('+998906543210 ext 5') is None
+    owner = client()
+    def create(name, phone):
+        result = owner.post('/api/employees',json=dict(name=name,phone=phone,
+            department_id='dep-0',position='Test',start_date='2026-11-01',
+            status='active',method='monthly',base=0))
+        return result.json()['id']
+    number = '998906543210'
+    eid = create('Test Contact', '+998 (90) 654-32-10')
+    other = create('Test Duplicate', '90 6543210')
+    path = '/api/telegram/employees/'+eid
+    def event(tg=891,kind='private',**fields):
+        message={'from':{'id':tg},'chat':{'id':tg,'type':kind},
+                 'contact':{'phone_number':number,'user_id':tg},**fields}
+        with engine.begin() as c:
+            return build_reply(c,message,'https://example.test')
+    def linked():
+        with engine.connect() as c:
+            return c.execute(select(users.c.telegram_id).where(users.c.employee_id==eid)).scalar()
+    assert event()['reply_markup']['keyboard'][0][0]['request_contact']
+    assert not linked()
+    with engine.begin() as c:
+        c.execute(update(employees).where(employees.c.id==other).values(phone=encrypt('')))
+    assert owner.post(path+'/link',json={'code':'12345678'}).status_code==409
+    assert event(kind='group') is None
+    event(contact={'phone_number':number,'user_id':892})
+    event(contact={'phone_number':number})
+    event(forward_origin={'type':'user'})
+    event(contact={'phone_number':'998901234567','user_id':891})
+    assert not linked()
+    with engine.begin() as c:
+        c.execute(update(employees).where(employees.c.id==eid).values(status='suspended'))
+    event()
+    assert not linked()
+    with engine.begin() as c:
+        c.execute(update(employees).where(employees.c.id==eid).values(status='active'))
+        build_reply(c,{'from':{'id':891},'chat':{'id':891,'type':'private'},'text':'/code'},'https://example.test')
+    reply=event()
+    assert 'web_app' in reply['reply_markup']['keyboard'][0][0]
+    assert linked()=='891'
+    with engine.connect() as c:
+        assert not c.execute(select(telegram_pairings).where(telegram_pairings.c.telegram_id=='891')).first()
+    event(tg=892)
+    assert linked()=='891'
+    assert owner.post(path+'/unlink',json={}).status_code==200
+    event()
+    assert not linked()

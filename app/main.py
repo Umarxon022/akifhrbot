@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from .db import *
 from .security import *
 from .domain import calculate, money
+from .phone_link import attach, eligible, normalize, require_manual, roster_matches
 
 ADMIN = ('owner', 'director', 'hr')
 FINANCE = ('owner', 'accountant', 'director')
@@ -126,6 +127,9 @@ def data(request: Request):
             e['phone']=decrypt(e['phone']) if e['phone'] else ''
             e['details']=json.loads(decrypt(e['details'])) if e['details'] else {}
             if u['role'] not in FINANCE and u['role']!='employee': e.pop('base'); e.pop('details')
+        if u['role']=='owner':
+            automatic=set(eligible(c,es).values())
+            for e in es: e['phone_link_ready']=e['id'] in automatic
         rs=[]
         for r in c.execute(select(records).order_by(records.c.date.desc())).mappings():
             if r['employee_id'] and r['employee_id'] not in ids: continue
@@ -173,6 +177,10 @@ async def employee_save(request: Request):
         else: base=money(b.get('base',0))
         details=b.get('details',{})
         values=dict(name=str(b['name'])[:200],position=str(b['position'])[:120],phone=encrypt(str(b.get('phone',''))),department_id=b['department_id'],start_date=b['start_date'],status=b['status'],method=b['method'],base=base,details=encrypt(dump(details)))
+        # A phone edit by a non-owner must not become a salary login credential.
+        previous = decrypt(old['phone']) if old and old['phone'] else ''
+        if u['role']!='owner' and normalize(previous)!=normalize(b.get('phone','')):
+            require_manual(c, key)
         if old: c.execute(update(employees).where(employees.c.id==key).values(**values))
         else: c.execute(employees.insert().values(id=key,**values))
         log(c,u,'employee_saved',key)
@@ -317,6 +325,8 @@ async def user_save(request: Request):
         if b.get('id'):
             old=row(c,users,key)
             if old['employee_id']!=values['employee_id'] or old['role']!=role or not values['active']:
+                if old['employee_id'] and old['role']=='employee':
+                    require_manual(c, old['employee_id'])
                 values['telegram_id']=None
                 c.execute(delete(links).where(links.c.user_id==key))
             c.execute(update(users).where(users.c.id==key).values(**values)); c.execute(delete(sessions).where(sessions.c.user_id==key))
@@ -456,6 +466,8 @@ async def pair_employee(employee_id: str, action: str, request: Request):
     with engine.begin() as c:
         owner, _ = identity(request, c)
         require(owner, ('owner',))
+        if action=='link':
+            fail(employee_id in roster_matches(c).values(), 'Use Telegram Share Contact for this employee', 409)
         employee = c.execute(select(employees).where(
             employees.c.id == employee_id).with_for_update()).mappings().first()
         fail(not employee, 'Employee not found', 404)
@@ -466,6 +478,7 @@ async def pair_employee(employee_id: str, action: str, request: Request):
         if action == 'unlink':
             fail(not account or not account['telegram_id'], 'No linked account', 409)
             key = account['id']
+            require_manual(c, employee_id)
             c.execute(update(users).where(users.c.id==key).values(telegram_id=None))
             c.execute(delete(telegram_pairings).where(
                 telegram_pairings.c.telegram_id==account['telegram_id']))
@@ -484,14 +497,7 @@ async def pair_employee(employee_id: str, action: str, request: Request):
                  'Telegram account already linked', 409)
             consumed = c.execute(delete(telegram_pairings).where(telegram_pairings.c.code_hash==digest(code)))
             fail(consumed.rowcount != 1, 'Code already used', 409)
-            if account:
-                key = account['id']
-                c.execute(update(users).where(users.c.id==key).values(telegram_id=tg))
-            else:
-                key = uid()
-                c.execute(users.insert().values(id=key, employee_id=employee_id,
-                    name=employee['name'], role='employee', telegram_id=tg,
-                    email=key+'@telegram.invalid', password=password_hash(secrets.token_urlsafe(32))))
+            key = attach(c, employee, account, tg)
         else:
             raise HTTPException(404, 'Unknown action')
         c.execute(delete(links).where(links.c.user_id==key))
