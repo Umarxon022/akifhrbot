@@ -64,7 +64,7 @@ def attach(c, employee, account, tg):
     return key
 
 
-def self_contact(c, message):
+def contact_number(message):
     sender = message['from']['id']
     contact = message.get('contact')
     if (not isinstance(contact, dict) or type(sender) is not int or sender <= 0
@@ -72,7 +72,12 @@ def self_contact(c, message):
             or any(k in message for k in ('forward_origin','forward_date','forward_from',
                                            'forward_sender_name','via_bot','sender_chat','is_automatic_forward'))):
         return None
-    number = normalize(contact.get('phone_number'), local=False)
+    return normalize(contact.get('phone_number'), local=False)
+
+
+def self_contact(c, message):
+    sender = message['from']['id']
+    number = contact_number(message)
     if not number:
         return None
     return verified_number(c, sender, number)

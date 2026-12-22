@@ -373,21 +373,11 @@ def test_invitation_attempt_limit():
         assert '15 daqiqa' in reply['text']
 
 
-def test_phone_login_gateway_and_contact_fallback(monkeypatch):
-    from app import phone_login
+def test_bot_issued_phone_login():
+    import re
     from app.bot import build_reply
     from app.db import phone_challenges
     owner=client()
-    sent=[]
-    def delivery(url, headers, json, timeout):
-        assert url=='https://gatewayapi.telegram.org/sendVerificationMessage'
-        assert headers['Authorization']=='Bearer test-gateway'
-        assert json['ttl']==300
-        sent.append(json)
-        import httpx
-        return httpx.Response(200,json={'ok':True})
-    monkeypatch.setattr(phone_login.httpx,'post',delivery)
-    monkeypatch.delenv('TELEGRAM_GATEWAY_ENABLED',raising=False)
     def send(sender,value,**fields):
         with engine.begin() as c:
             return build_reply(c,dict({'from':{'id':sender},'chat':{'id':sender,'type':'private'},
@@ -401,18 +391,21 @@ def test_phone_login_gateway_and_contact_fallback(monkeypatch):
     eid=create(number)
     reply=send(9871,number)
     assert reply['reply_markup']['keyboard'][0][0]['request_contact']
-    assert 'web_app' not in str(reply) and not sent
-    monkeypatch.setenv('TELEGRAM_GATEWAY_ENABLED','true')
-    monkeypatch.setenv('TELEGRAM_GATEWAY_TOKEN','test-gateway')
-    send(9871,number,forward_origin={'type':'user'})
-    send(9871,'+998901111517')
-    assert not sent
-    reply=send(9871,'90 111 15 16')
-    assert len(sent)==1 and sent[0]['phone_number']=='+998901111516'
-    code=sent[0]['code']
-    assert len(code)==6 and code not in str(reply)
-    send(9871,number)
-    assert len(sent)==1
+    assert 'web_app' not in str(reply)
+    def share(sender,number,**kwargs):
+        return send(sender,'',contact={'phone_number':number,'user_id':sender},**kwargs)
+    def get_code(sender,number):
+        answer=share(sender,number)
+        assert answer['protect_content'] and 'web_app' not in str(answer)
+        return re.search(r'\b[0-9]{6}\b',answer['text']).group()
+    assert '6 xonali' in send(9871,'90 111 15 16')['text']
+    for bad in [share(9871,'+998901111517'),share(9871,number,forward_date=12345),
+                send(9871,'',contact={'phone_number':number,'user_id':9872})]:
+        assert 'web_app' not in str(bad) and not re.search(r'[0-9]{6}',bad['text'])
+    code=get_code(9871,number)
+    assert 'web_app' not in str(send(9871,'90 111 15 16'))
+    assert 'web_app' not in str(send(9871,code))
+    code=get_code(9871,number)
     assert 'web_app' not in str(send(9872,code))
     assert 'web_app' not in str(send(9871,code,forward_date=12345))
     assert 'web_app' not in str(send(9871,str((int(code)+1)%1000000).zfill(6)))
@@ -427,7 +420,7 @@ def test_phone_login_gateway_and_contact_fallback(monkeypatch):
         create(num)
         sender=9900+i
         send(sender,num)
-        code=sent[-1]['code']
+        code=get_code(sender,num)
         if i==2:
             with engine.begin() as c:
                 c.execute(update(phone_challenges).where(phone_challenges.c.telegram_id==str(sender)).values(created=0))

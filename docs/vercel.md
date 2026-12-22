@@ -12,8 +12,6 @@ The initial owner login is `owner@akif.local`; the generated password is in the 
 
 Status: production deployment READY at https://akif-hr-umarxonturakulov-4710s-projects.vercel.app (runtime commit 8c56784). Verified health, static assets, production owner login, authenticated data access, unauthorized webhook rejection and a synthetic /help webhook response. Telegram webhook and Mini App configuration are verified separately by setup_telegram. No real employee message or attendance flow has been tested end-to-end. Owner setup instructions are stored privately in `.env.owner-access.txt`. Error-level runtime log scan returned no matching logs. Scheduled jobs, off-server backup scheduling and external monitoring are not configured.
 
-## Optional phone verification through Telegram Gateway
+## Phone verification
 
-Free Telegram contact sharing and AKIF invitations work without Gateway. Typed Uzbek numbers prompt contact sharing by default. To enable paid verification, set the production-only secret `TELEGRAM_GATEWAY_TOKEN` from the [Telegram Gateway account](https://gateway.telegram.org/) and set `TELEGRAM_GATEWAY_ENABLED=true` after approving delivery charges. Redeploy and test with a consenting employee whose number is unique on the roster. A bot token cannot substitute for a Gateway token.
-
-A six-digit AKIF code expires after five minutes or five incorrect attempts. Delivery is limited to one attempt per minute, three per 15 minutes and six per rolling day per sender or employee, with an overall limit of 100 attempts per rolling day. Both identifiers count toward each limit. Disabling the flag and redeploying stops Gateway requests. Do not ask users for Telegram account sign-in codes.
+Use the private bot chat. A typed number prompts Telegram contact sharing. The bot issues a six-digit AKIF code only when the sender's Telegram contact matches the typed number and a single eligible employee. Enter it in the same chat within five minutes. Five wrong guesses, a new request or a successful login invalidate the code. Direct contact sharing remains available. No paid delivery service is used. Never enter Telegram account sign-in codes.

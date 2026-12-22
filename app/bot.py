@@ -107,11 +107,11 @@ def record_attendance(c,user,action):
     return 'checked_in' if action=='checkin' else 'checked_out'
 
 MESSAGES={
-    'welcome':('AKIF HR ga xush kelibsiz! Telefon raqamingizni ulashing. Raqam xodimlar ro‘yxatida bo‘lsa, hisobingiz avtomatik bog‘lanadi. Raqamingiz ro‘yxatda bo‘lmasa, «Kodni kiritish» tugmasini bosing.','Добро пожаловать в AKIF HR! Поделитесь своим номером для автоматической привязки. Если номера нет в списке сотрудников, нажмите «Ввести код».'),
-    'phone_intro':('AKIF HR ga xush kelibsiz! Telefon raqamingizni +998 bilan yozing. Telegram orqali kelgan 6 xonali AKIF kodini shu yerga kiriting. Yoki raqamingizni tugma orqali ulashing.','Добро пожаловать в AKIF HR! Напишите свой номер с +998 и введите здесь 6-значный код AKIF из Telegram. Также можно поделиться номером кнопкой ниже.'),
-    'confirm_phone':('Telefon raqamingizni tasdiqlash uchun «📱 Telefon raqamimni ulash» tugmasini bosing. Raqamingiz AKIF ro‘yxatida bo‘lsa, darhol kirasiz.','Для подтверждения нажмите «📱 Поделиться номером». Если ваш номер есть в списке AKIF, вы сразу войдёте.'),
-    'check_phone':('Agar raqam AKIF ro‘yxatida bo‘lsa, Telegram orqali kelgan 6 xonali AKIF kodini shu yerga yozing. Kod 5 daqiqa amal qiladi. Telegram akkauntingizga kirish kodini yubormang. Kod kelmasa, raqamingizni tugma orqali ulashing.','Если номер есть в списке AKIF, введите здесь 6-значный код AKIF из Telegram. Код действует 5 минут. Не отправляйте код входа в сам Telegram. Если код не пришёл, поделитесь номером кнопкой ниже.'),
-    'otp_error':('AKIF kodi xato yoki eskirgan. Raqamingizni qayta yozing yoki tugma orqali ulashing.','Код AKIF неверный или истёк. Введите номер заново или поделитесь им кнопкой ниже.'),
+    'welcome':('AKIF HR ga xush kelibsiz! Telefon raqamingizni +998 bilan yozing yoki quyidagi tugma orqali ulashing. Raqamingiz AKIF ro‘yxatida bo‘lmasa, shaxsiy 12 xonali kodingizni kiriting.','Добро пожаловать в AKIF HR! Напишите номер с +998 или поделитесь им кнопкой ниже. Если номера нет в списке AKIF, введите личный 12-значный код.'),
+    'confirm_phone':('Raqamingizni tasdiqlash uchun «📱 Telefon raqamimni ulash» tugmasini bosing. Raqamlar mos kelsa, bot 6 xonali AKIF kodini beradi.','Для подтверждения нажмите «📱 Поделиться номером». Если номера совпадут, бот выдаст 6-значный код AKIF.'),
+    'otp':('AKIF kodi — {code}\n\nKirish uchun shu 6 raqamni 5 daqiqa ichida shu chatga yozing. Kodni hech kimga bermang.','Код AKIF — {code}\n\nДля входа отправьте эти 6 цифр в этот чат в течение 5 минут. Никому не сообщайте код.'),
+    'otp_error':('Kod xato yoki eskirgan. Faqat AKIF kodini kiriting yoki telefon raqamingizni qayta yozing.','Код неверный или истёк. Введите только код AKIF или напишите номер заново.'),
+    'mismatch':('Raqam tasdiqlanmadi. O‘z raqamingizni qayta yozing. AKIF ro‘yxatida raqam bo‘lmasa, 12 xonali kirish kodini kiriting.','Номер не подтверждён. Введите свой номер заново. Если его нет в списке AKIF, введите 12-значный код доступа.'),
     'share':('📱 Telefon raqamimni ulash','📱 Поделиться номером'),
     'manual':('🔑 Kodni kiritish','🔑 Ввести код'),
     'no_match':('Hisob avtomatik bog‘lanmadi. Quyidagi tugma orqali o‘z raqamingizni ulashing. Raqamingiz ro‘yxatda bo‘lmasa, «Kodni kiritish» tugmasini bosing. Raqam o‘zgargan bo‘lsa, rahbarga murojaat qiling.','Не удалось привязать аккаунт. Поделитесь своим номером через кнопку ниже. Если номера нет в списке, нажмите «Ввести код». Если номер изменился, обратитесь к руководителю.'),
@@ -182,11 +182,11 @@ def build_reply(c,message,url):
         account_id = phone_login.verify(c,sender['id'],entry) if safe else None
         if account_id:
             user = active_user(c,sender['id'])
-            audit_event(c,account_id,'telegram_gateway_linked',user['employee_id'])
+            audit_event(c,account_id,'telegram_phone_code_linked',user['employee_id'])
             linked = True
             command = 'menu'
         else:
-            phone_prompt = 'otp_error' if phone_login.enabled() else 'confirm_phone'
+            phone_prompt = 'otp_error'
     attempt = bool(re.fullmatch(r'[0-9][0-9 -]{5,24}', entry)) or value.startswith('/code ')
     if not user and not phone_prompt and attempt:
         account_id = redeem(c,sender['id'],entry) if safe else None
@@ -202,7 +202,13 @@ def build_reply(c,message,url):
         linked=True
         command='menu'
     if not user and 'contact' in message:
-        account_id = self_contact(c, message)
+        issued = phone_login.confirm(c, message)
+        if issued:
+            result.update(text=msg('otp').format(code=issued),reply_markup={'remove_keyboard':True})
+            return result
+        if issued=='':
+            phone_prompt='mismatch'
+        account_id = self_contact(c, message) if issued is None else None
         if account_id:
             user = active_user(c, sender['id'])
             audit_event(c, account_id, 'telegram_phone_linked', user['employee_id'])
@@ -213,7 +219,7 @@ def build_reply(c,message,url):
             result.update(text=msg('waiting'),reply_markup={'remove_keyboard':True})
             return result
         text = msg(phone_prompt or ('no_match' if 'contact' in message else
-                   'phone_intro' if phone_login.enabled() else 'welcome'))
+                   'welcome'))
         if command=='code' and not phone_prompt:
             text = msg('enter')
         result.update(text=text,reply_markup={'keyboard':[

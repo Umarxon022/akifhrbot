@@ -1,67 +1,50 @@
-"""Opt-in Telegram Gateway delivery. Never return login codes to a requesting chat."""
-import os
+"""Free AKIF login codes, issued only after Telegram confirms the typed number."""
 import secrets
 import time
 import uuid
 
-import httpx
 from sqlalchemy import delete, select, text, update
-from .db import phone_challenges as challenges, users
-from .phone_link import roster_matches, verified_number
+from .db import phone_challenges as challenges, telegram_pairings as pending, users
+from .phone_link import contact_number, roster_matches, verified_number
 from .security import encrypt, decrypt
 
 TTL = 300
 
 
-def enabled():
-    return os.getenv('TELEGRAM_GATEWAY_ENABLED') == 'true' and bool(os.getenv('TELEGRAM_GATEWAY_TOKEN'))
-
-
-def deliver(number, code):
-    try:
-        response = httpx.post('https://gatewayapi.telegram.org/sendVerificationMessage',
-            headers={'Authorization':'Bearer '+os.environ['TELEGRAM_GATEWAY_TOKEN']},
-            json={'phone_number':'+'+number,'code':code,'ttl':TTL},timeout=5)
-        return response.is_success and response.json().get('ok') is True
-    except (httpx.HTTPError, ValueError, AttributeError):
-        return False
-
-
 def request_code(c, sender, number):
-    if not enabled():
-        return 'confirm_phone'
     tg = str(sender)
     stamp = int(time.time())
-    # Serialize the small clinic's send budget. Never retry a paid send automatically.
-    if c.dialect.name=='postgresql':
-        c.execute(text('SELECT pg_advisory_xact_lock(73649202)'))
-    c.execute(delete(challenges).where(challenges.c.created<=stamp-86400))
-    c.execute(update(challenges).where(challenges.c.created<=stamp-TTL,
-              challenges.c.secret.is_not(None)).values(secret=None))
-    if c.scalar(select(users.c.id).where(users.c.telegram_id==tg)):
-        return 'confirm_phone'
+    c.execute(delete(pending).where((pending.c.telegram_id==tg) | (pending.c.expires<=stamp)))
+    c.execute(delete(challenges).where((challenges.c.telegram_id==tg) | (challenges.c.created<=stamp-TTL)))
+    c.execute(pending.insert().values(telegram_id=tg,code_hash=encrypt(number),expires=stamp+TTL))
+    return 'confirm_phone'
+
+
+def confirm(c, message):
+    """None means direct contact sharing. Empty string means a failed typed-number check."""
+    tg = str(message['from']['id'])
+    stamp = int(time.time())
+    item = c.execute(select(pending).where(pending.c.telegram_id==tg)).mappings().first()
+    if not item:
+        return None
+    number = contact_number(message)
+    if item['expires']<=stamp or not number or decrypt(item['code_hash'])!=number:
+        return ''
     eid = roster_matches(c).get(number)
-    if not eid:
-        return 'check_phone'
-    recent = c.execute(select(challenges.c.created,challenges.c.telegram_id,
-                              challenges.c.employee_id)).all()
-    relevant = [r for r in recent if r.telegram_id==tg or r.employee_id==eid]
-    if (len(recent)>=100 or len(relevant)>=6 or
-            sum(r.created>stamp-900 for r in relevant)>=3 or
-            any(r.created>stamp-60 for r in relevant)):
-        return 'check_phone'
-    c.execute(update(challenges).where(challenges.c.telegram_id==tg).values(secret=None))
+    if not eid or c.scalar(select(users.c.id).where(users.c.telegram_id==tg)):
+        return ''
+    current = c.scalar(select(pending.c.code_hash).where(pending.c.telegram_id==tg).with_for_update())
+    if current!=item['code_hash']:
+        return ''
+    c.execute(delete(challenges).where(challenges.c.telegram_id==tg))
     code = f'{secrets.randbelow(1_000_000):06d}'
-    sent = deliver(number,code)
     c.execute(challenges.insert().values(id=str(uuid.uuid4()),telegram_id=tg,
-        employee_id=eid,created=stamp,secret=encrypt(number+'|'+code) if sent else None))
-    return 'check_phone' if sent else 'confirm_phone'
+        employee_id=eid,created=stamp,secret=encrypt(number+'|'+code)))
+    return code
 
 
 def verify(c, sender, code):
-    if not enabled():
-        return None
-    # Match the lock order used by phone and invitation enrollment.
+    # Serialize guesses so simultaneous submissions count toward the attempt limit.
     if c.dialect.name=='postgresql':
         c.execute(text('SELECT pg_advisory_xact_lock(73649202)'))
     tg = str(sender)
