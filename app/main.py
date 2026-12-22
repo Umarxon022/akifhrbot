@@ -165,7 +165,6 @@ async def department_save(request: Request):
 async def employee_save(request: Request):
     b=await request.json()
     fail(not str(b.get('name','')).strip() or not b.get('position'),'Name and position required')
-    datetime.strptime(b['start_date'],'%Y-%m-%d')
     fail(b.get('status') not in ('active','probation','leave','sick','suspended','resigned','terminated'),'Invalid status')
     fail(b.get('method') not in ('monthly','hourly','daily','shift','commission','hybrid'),'Invalid salary method')
     with engine.begin() as c:
@@ -173,6 +172,8 @@ async def employee_save(request: Request):
         row(c,departments,b['department_id'])
         key=b.get('id') or uid()
         old=row(c,employees,key) if b.get('id') else None
+        if not old or old['start_date'] or b.get('start_date') != '':
+            datetime.strptime(b.get('start_date') or '', '%Y-%m-%d')
         if old and u['role']!='owner':
             base=old['base']
         else: base=money(b.get('base',0))

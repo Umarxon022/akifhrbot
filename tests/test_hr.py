@@ -249,6 +249,13 @@ def test_initial_roster(monkeypatch):
     assert hr.get('/api/data').json()['payroll']==[]
     data = owner.get('/api/data').json()
     assert data['employees'][0]['phone']=='123'
+    e = data['employees'][0]
+    assert e['start_date']==''
+    assert owner.post('/api/employees',json=dict(e,phone='+998901234567')).is_success
+    updated=owner.get('/api/data').json()
+    assert updated['employees'][0]['start_date']==''
+    assert updated['employees'][0]['phone_link_ready']
+    assert updated['payroll']==data['payroll']
     assert data['payroll'][0]['data']['balance']==-20
     assert not data['payments']
 
