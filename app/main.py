@@ -76,9 +76,10 @@ def health():
     with engine.connect() as c: c.execute(text('SELECT 1'))
     return {'status':'ok'}
 
-def session_response(c, u):
+def session_response(c, u, mini=False):
     token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
     c.execute(sessions.insert().values(token=digest(token), user_id=u['id'], csrf=csrf, expires=int(time.time()) + 8*3600))
+    if mini: return JSONResponse({'csrf':csrf,'session':token})
     res = JSONResponse({'csrf':csrf})
     res.set_cookie('akif_session', token, httponly=True, secure=PRODUCTION, samesite='lax', max_age=8*3600)
     return res
@@ -102,8 +103,10 @@ async def login(request: Request):
 def logout(request: Request):
     with engine.begin() as c:
         identity(request,c)
-        c.execute(delete(sessions).where(sessions.c.token==digest(request.cookies.get('akif_session',''))))
-    r=JSONResponse({'ok':True}); r.delete_cookie('akif_session'); return r
+        c.execute(delete(sessions).where(sessions.c.token==digest(session_token(request))))
+    r=JSONResponse({'ok':True})
+    if 'x-mini-session' not in request.headers: r.delete_cookie('akif_session')
+    return r
 @app.get('/api/me')
 def me(request: Request):
     with engine.connect() as c:
@@ -115,6 +118,10 @@ def data(request: Request):
     with engine.connect() as c:
         u,_=identity(request,c); ids=allowed_ids(c,u)
         es=[dict(x) for x in c.execute(select(employees).where(employees.c.id.in_(ids))).mappings()]
+        if u['role']=='owner':
+            linked = set(c.execute(select(users.c.employee_id).where(
+                users.c.role=='employee', users.c.telegram_id.is_not(None))).scalars())
+            for e in es: e['telegram_linked'] = e['id'] in linked
         for e in es:
             e['phone']=decrypt(e['phone']) if e['phone'] else ''
             e['details']=json.loads(decrypt(e['details'])) if e['details'] else {}
@@ -130,7 +137,10 @@ def data(request: Request):
             ps=[dict(p) for p in c.execute(select(payroll).where(payroll.c.employee_id.in_(ids))).mappings()]
             for p in ps: p['data']=json.loads(p['data'])
         psids=[p['id'] for p in ps]
-        return {'employees':es,'departments':[dict(d) for d in c.execute(select(departments)).mappings()], 'records':rs,'payroll':ps,
+        visible_departments = select(departments)
+        if u['role']=='employee':
+            visible_departments = visible_departments.where(departments.c.id.in_([e['department_id'] for e in es]))
+        return {'employees':es,'departments':[dict(d) for d in c.execute(visible_departments).mappings()], 'records':rs,'payroll':ps,
                 'payments':[dict(p) for p in c.execute(select(payments).where(payments.c.payroll_id.in_(psids))).mappings()],
                 'attendance':[dict(a) for a in c.execute(select(attendance).where(attendance.c.employee_id.in_(ids))).mappings()],
                 'notifications':[dict(n) for n in c.execute(select(notifications).where(notifications.c.user_id==u['id']).order_by(notifications.c.created_at.desc()).limit(50)).mappings()]}
@@ -305,7 +315,11 @@ async def user_save(request: Request):
         fail(not b.get('id') and 'password' not in values,'Password required')
         fail(key==u['id'] and (role!='owner' or not values['active']),'Cannot revoke your own owner access')
         if b.get('id'):
-            row(c,users,key); c.execute(update(users).where(users.c.id==key).values(**values)); c.execute(delete(sessions).where(sessions.c.user_id==key))
+            old=row(c,users,key)
+            if old['employee_id']!=values['employee_id'] or old['role']!=role or not values['active']:
+                values['telegram_id']=None
+                c.execute(delete(links).where(links.c.user_id==key))
+            c.execute(update(users).where(users.c.id==key).values(**values)); c.execute(delete(sessions).where(sessions.c.user_id==key))
         else: c.execute(users.insert().values(id=key,**values))
         log(c,u,'user_saved',key)
     return {'id':key}
@@ -327,6 +341,7 @@ async def policy_save(request: Request):
 async def telegram_link(request: Request):
     with engine.begin() as c:
         u,_=identity(request,c)
+        fail(u['telegram_id'] is not None,'Already linked',409)
         token=secrets.token_urlsafe(24); c.execute(delete(links).where(links.c.user_id==u['id']))
         c.execute(links.insert().values(hash=digest(token),user_id=u['id'],expires=int(time.time())+600))
         log(c,u,'telegram_link_created',u['id'])
@@ -339,7 +354,9 @@ async def telegram_login(request: Request):
         u=c.execute(select(users).where(users.c.telegram_id==str(tg['id']),users.c.active==1)).mappings().first()
         fail(not u,'Link your Telegram account in settings first',403)
         fail(u['role']!='employee','Use the administration login with email and password',403)
-        return session_response(c,u)
+        employee = row(c,employees,u['employee_id'])
+        fail(employee['status'] in ('suspended','resigned','terminated'),'Employee access revoked',403)
+        return session_response(c,u,mini=True)
 
 @app.post('/api/documents/{key}/upload')
 async def document_upload(key: str, request: Request):
@@ -431,3 +448,53 @@ async def initial_roster(request: Request):
                 net=item.earned, data=dump(data), created_by=u['id']))
         log(c, u, 'initial_roster', batch.period, {'count':len(seen)})
         return {'count':len(seen)}
+
+
+@app.post('/api/telegram/employees/{employee_id}/{action}')
+async def pair_employee(employee_id: str, action: str, request: Request):
+    body = await request.json()
+    with engine.begin() as c:
+        owner, _ = identity(request, c)
+        require(owner, ('owner',))
+        employee = c.execute(select(employees).where(
+            employees.c.id == employee_id).with_for_update()).mappings().first()
+        fail(not employee, 'Employee not found', 404)
+        accounts = c.execute(select(users).where(users.c.employee_id == employee_id,
+            users.c.role == 'employee').with_for_update()).mappings().all()
+        fail(len(accounts)>1, 'Review duplicate employee accounts first', 409)
+        account = accounts[0] if accounts else None
+        if action == 'unlink':
+            fail(not account or not account['telegram_id'], 'No linked account', 409)
+            key = account['id']
+            c.execute(update(users).where(users.c.id==key).values(telegram_id=None))
+            c.execute(delete(telegram_pairings).where(
+                telegram_pairings.c.telegram_id==account['telegram_id']))
+        elif action == 'link':
+            fail(employee['status'] in ('suspended','terminated','resigned'), 'Inactive employee', 403)
+            fail(account and (not account['active'] or account['telegram_id']),
+                 'Account disabled or already linked', 409)
+            code = ''.join(str(body.get('code','')).split())
+            fail(len(code)!=8 or not code.isascii() or not code.isdigit(), 'Invalid code')
+            pending = c.execute(select(telegram_pairings).where(
+                telegram_pairings.c.code_hash==digest(code),
+                telegram_pairings.c.expires>int(time.time())).with_for_update()).mappings().first()
+            fail(not pending, 'Invalid or expired code', 422)
+            tg = pending['telegram_id']
+            fail(c.execute(select(users.c.id).where(users.c.telegram_id==tg)).first(),
+                 'Telegram account already linked', 409)
+            consumed = c.execute(delete(telegram_pairings).where(telegram_pairings.c.code_hash==digest(code)))
+            fail(consumed.rowcount != 1, 'Code already used', 409)
+            if account:
+                key = account['id']
+                c.execute(update(users).where(users.c.id==key).values(telegram_id=tg))
+            else:
+                key = uid()
+                c.execute(users.insert().values(id=key, employee_id=employee_id,
+                    name=employee['name'], role='employee', telegram_id=tg,
+                    email=key+'@telegram.invalid', password=password_hash(secrets.token_urlsafe(32))))
+        else:
+            raise HTTPException(404, 'Unknown action')
+        c.execute(delete(links).where(links.c.user_id==key))
+        c.execute(delete(sessions).where(sessions.c.user_id==key))
+        log(c, owner, 'employee_telegram_'+action, employee_id)
+    return {'ok':True}

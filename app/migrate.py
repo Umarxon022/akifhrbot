@@ -1,6 +1,6 @@
 """Initial idempotent schema migration; run explicitly before starting a service."""
 from sqlalchemy import inspect, text
-from .db import engine, meta, telegram_updates
+from .db import engine, meta, telegram_updates, telegram_pairings
 
 def migrate():
     with engine.begin() as c:
@@ -14,4 +14,7 @@ def migrate():
         if version < 2:
             telegram_updates.create(c, checkfirst=True)
             c.execute(text('INSERT INTO schema_versions(version) VALUES (2)'))
+        if version < 3:
+            telegram_pairings.create(c, checkfirst=True)
+            c.execute(text('INSERT INTO schema_versions(version) VALUES (3)'))
 if __name__ == '__main__': migrate()

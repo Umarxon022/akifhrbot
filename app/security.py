@@ -23,8 +23,11 @@ def cipher():
     return Fernet(key.encode())
 def encrypt(value): return cipher().encrypt(value.encode()).decode()
 def decrypt(value): return cipher().decrypt(value.encode()).decode()
+def session_token(request):
+    return request.headers.get('x-mini-session', request.cookies.get('akif_session', ''))
+
 def identity(request, conn):
-    token = request.cookies.get('akif_session', '')
+    token = session_token(request)
     s = conn.execute(select(sessions).where(sessions.c.token == digest(token), sessions.c.expires > int(time.time()))).mappings().first()
     if not s: raise HTTPException(401, 'Authentication required')
     u = conn.execute(select(users).where(users.c.id == s['user_id'], users.c.active == 1)).mappings().first()

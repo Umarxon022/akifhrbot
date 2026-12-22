@@ -251,3 +251,48 @@ def test_initial_roster(monkeypatch):
     assert data['employees'][0]['phone']=='123'
     assert data['payroll'][0]['data']['balance']==-20
     assert not data['payments']
+
+
+def test_owner_pairing_and_private_mini_sessions(monkeypatch):
+    import re
+    from app.bot import build_reply
+    from app.db import telegram_pairings
+    token='unit-test-bot'
+    monkeypatch.setenv('TELEGRAM_BOT_TOKEN',token)
+    owner=client()
+    def code_for(tg):
+        with engine.begin() as c:
+            reply=build_reply(c,{'from':{'id':tg},'chat':{'id':tg,'type':'private'},
+                                'text':'/start connect'},'https://example.test')
+            assert reply['protect_content']
+            return re.search(r'\d{4} \d{4}',reply['text']).group()
+    def login(tg):
+        fields={'auth_date':str(int(time.time())),'user':json.dumps({'id':tg})}
+        key=hmac.new(b'WebAppData',token.encode(),hashlib.sha256).digest()
+        fields['hash']=hmac.new(key,'\n'.join(f'{k}={v}' for k,v in sorted(fields.items())).encode(),hashlib.sha256).hexdigest()
+        return owner.post('/api/telegram/login',json={'init_data':urlencode(fields)})
+    path='/api/telegram/employees/'
+    assert login(701).status_code==403
+    code=code_for(701)
+    assert client('hr').post(path+'emp-2/link',json={'code':code}).status_code==403
+    with engine.begin() as c:
+        c.execute(update(telegram_pairings).where(telegram_pairings.c.telegram_id=='701').values(expires=0))
+    assert owner.post(path+'emp-2/link',json={'code':code}).status_code==422
+    for tg,eid in [(701,'emp-2'),(702,'emp-3')]:
+        code=code_for(tg)
+        assert owner.post(path+eid+'/link',json={'code':code}).status_code==200
+        assert owner.post(path+'emp-4/link',json={'code':code}).status_code==422
+        res=login(tg)
+        assert res.status_code==200 and 'set-cookie' not in res.headers
+        headers={'x-mini-session':res.json()['session'],'x-csrf-token':res.json()['csrf']}
+        data=owner.get('/api/data',headers=headers).json()
+        assert [e['id'] for e in data['employees']]==[eid]
+        assert len(data['departments'])==1
+        assert {p['employee_id'] for p in data['payroll']}=={eid}
+        assert {p['payroll_id'] for p in data['payments']} <= {p['id'] for p in data['payroll']}
+        assert owner.get('/api/users',headers=headers).status_code==403
+        assert owner.post(path+'emp-4/link',headers=headers,json={'code':code}).status_code==403
+        assert owner.get('/api/me').json()['role']=='owner'
+        assert owner.post(path+eid+'/unlink',json={}).status_code==200
+        assert owner.get('/api/data',headers=headers).status_code==401
+        assert login(tg).status_code==403

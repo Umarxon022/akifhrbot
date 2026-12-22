@@ -26,3 +26,8 @@ attendance = Table('attendance', meta, Column('id', String, primary_key=True), C
 files = Table('files', meta, Column('id', String, primary_key=True), Column('record_id', ForeignKey('records.id'), nullable=False), Column('name', String, nullable=False), Column('body', Text, nullable=False), Column('mime', String, nullable=False))
 notifications = Table('notifications', meta, Column('id', String, primary_key=True), Column('user_id', ForeignKey('users.id'), nullable=False), Column('text', Text, nullable=False), Column('status', String, nullable=False), Column('attempts', Integer, nullable=False, default=0), Column('created_at', String, nullable=False), Column('last_error', String), Column('dedupe', String, unique=True, nullable=False))
 telegram_updates = Table('telegram_updates', meta, Column('id', BigInteger, primary_key=True), Column('received_at', String, nullable=False))
+
+telegram_pairings = Table('telegram_pairings', meta,
+    Column('telegram_id', String, primary_key=True),
+    Column('code_hash', String, unique=True, nullable=False),
+    Column('expires', BigInteger, nullable=False))
