@@ -181,6 +181,12 @@ def test_bot_linked_privacy_revocation_and_attendance():
         salary=handle_update(event(1,'/salary'),'https://example.test')
         assert '6500000' not in salary['text']
         assert salary['reply_markup']['inline_keyboard'][0][0]['web_app']['url']=='https://example.test/mini?view=payroll'
+        for i,cmd in enumerate(('/start','/menu','/ru','/uz'),20):
+            menu=handle_update(event(i,cmd),'https://example.test')['reply_markup']
+            assert 'keyboard' not in menu
+            urls=[b['web_app']['url'] for row in menu['inline_keyboard'] for b in row]
+            assert len(set(urls))==10
+            assert 'https://example.test/mini?view=payroll' in urls
         first=handle_update(event(2,'/checkin'),'https://example.test')
         assert 'kelishingiz qayd etildi' in first['text']
         assert handle_update(event(2,'/checkin'),'https://example.test') is None
@@ -295,7 +301,8 @@ def test_employee_codes_and_private_mini_sessions(monkeypatch):
         assert 'web_app' not in str(send(tg,old))
         assert 'web_app' not in str(send(tg,code,forward_origin={'type':'user'}))
         assert login(tg).status_code==403
-        assert 'web_app' in str(send(tg,code[:4]+' '+code[4:8]+' '+code[8:]))
+        welcome=send(tg,code[:4]+' '+code[4:8]+' '+code[8:])
+        assert 'inline_keyboard' in welcome['reply_markup']
         assert 'web_app' not in str(send(703,code))
         assert login(703).status_code==403
         res=login(tg)
@@ -360,7 +367,7 @@ def test_contact_linking_and_revocation():
         c.execute(update(employees).where(employees.c.id==eid).values(status='active'))
         build_reply(c,{'from':{'id':891},'chat':{'id':891,'type':'private'},'text':'/code'},'https://example.test')
     reply=event()
-    assert 'web_app' in reply['reply_markup']['keyboard'][0][0]
+    assert 'web_app' in reply['reply_markup']['inline_keyboard'][0][0]
     assert linked()=='891'
     with engine.connect() as c:
         assert not c.execute(select(telegram_pairings).where(telegram_pairings.c.telegram_id=='891')).first()
@@ -416,7 +423,7 @@ def test_bot_issued_phone_login():
     assert 'web_app' not in str(send(9872,code))
     assert 'web_app' not in str(send(9871,code,forward_date=12345))
     assert 'web_app' not in str(send(9871,str((int(code)+1)%1000000).zfill(6)))
-    assert 'web_app' in str(send(9871,code))
+    assert 'inline_keyboard' in send(9871,code)['reply_markup']
     with engine.connect() as c:
         assert c.scalar(select(users.c.employee_id).where(users.c.telegram_id=='9871'))==eid
         assert c.scalar(select(phone_challenges.c.secret).where(phone_challenges.c.telegram_id=='9871')) is None

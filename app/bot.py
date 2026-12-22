@@ -85,7 +85,12 @@ def consume_link(code,telegram_id):
 
 def menu_markup(url,language):
     menu=MENU_RU if language=='ru' else MENU
-    return {'keyboard':[[{'text':menu[i],'web_app':{'url':url+'/mini?view='+VIEWS[i]}},{'text':menu[i+1],'web_app':{'url':url+'/mini?view='+VIEWS[i+1]}}] for i in range(0,len(menu),2)],'resize_keyboard':True}
+    # Telegram reply-keyboard web apps receive no signed initData.
+    # Only launch private employee pages from inline web_app buttons.
+    buttons = [{'text':label, 'web_app':{'url':url+'/mini?view='+view}}
+               for label, view in zip(menu, VIEWS)]
+    return {'inline_keyboard':[buttons[i:i+2] for i in range(0,len(buttons),2)]}
+
 
 def record_attendance(c,user,action):
     eid=user['employee_id']
@@ -224,9 +229,9 @@ def build_reply(c,message,url):
             text = msg('enter')
         result.update(text=text,reply_markup={'keyboard':[
             [{'text':msg('share'),'request_contact':True}],
-            [{'text':msg('manual')}]],'resize_keyboard':True})
+            [{'text':msg('manual')}]],'resize_keyboard':True,'one_time_keyboard':True})
         return result
-    if command in ('contact','code'):
+    if command in ('contact','code') or value in MENU + MENU_RU:
         command='menu'
     if command in ('checkin','checkout'):
         result['text']=msg(record_attendance(c,user,command))

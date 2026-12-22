@@ -93,6 +93,7 @@ Object.assign(words,{
  confirmPerson:['Xodim shaxsini tekshirdim','Я проверил личность сотрудника'],
  openBot:['Botni ochish','Открыть бота'], retry:['Qayta tekshirish','Проверить снова'],
  miniHint:['@akifhodimbot da Start tugmasini bosing. Raqamingizni ulashing yoki AKIF bergan 12 xonali shaxsiy kodni botga kiriting. So‘ng /salary ni bosing.','Нажмите «Старт» в @akifhodimbot. Поделитесь номером или введите личный 12-значный код AKIF в чат бота. Затем нажмите /salary.'],
+ launchHint:['Bu tugma orqali Telegram kirish ma’lumotlarini yubormadi. Oynani yoping, botga /salary yuboring va javob ostidagi «Ish haqim» tugmasini bosing.','Telegram не передал данные входа. Закройте окно, отправьте боту /salary и нажмите «Моя зарплата» под ответом.'],
  miniError:['Kirish amalga oshmadi. Botdan /salary orqali qayta oching.','Не удалось войти. Откройте приложение заново через /salary.']
 })
 function inviteCard(item){
@@ -143,8 +144,8 @@ async function startApp(){
  try{
   if(mini){
    const tg=window.Telegram?.WebApp
-   if(!tg?.initData)throw Error('unlinked')
-   tg.ready()
+   tg?.ready?.()
+   if(!tg?.initData)throw Error('missing-launch')
    miniSession=(await api('telegram/login',{init_data:tg.initData})).session
    if(!miniSession)throw Error('unlinked')
    if(!initialView)current='payroll'
@@ -155,8 +156,10 @@ async function startApp(){
  }catch(err){
   if(!mini)return loginScreen()
   miniSession='';me=null;db=null
-  const pending=err.message==='unlinked'||err.message.startsWith('Link your Telegram')
-  $('#app').innerHTML=`<main class="main">${card('link',`<p>${t(pending?'miniHint':'miniError')}</p><a href="https://t.me/akifhodimbot?start=connect">${t('openBot')}</a> <button id="retry">${t('retry')}</button> <button id="switch-lang">${lang==='uz'?'RU':'UZ'}</button>`)}</main>`
+  const pending=err.message.startsWith('Link your Telegram')
+  const missing=err.message==='missing-launch'
+  const hint=missing?'launchHint':pending?'miniHint':'miniError'
+  $('#app').innerHTML=`<main class="main">${card('link',`<p>${t(hint)}</p><a href="https://t.me/akifhodimbot?start=connect">${t('openBot')}</a> ${missing?'':`<button id="retry">${t('retry')}</button>`} <button id="switch-lang">${lang==='uz'?'RU':'UZ'}</button>`)}</main>`
   bind('#retry','click',startApp)
   bind('#switch-lang','click',()=>{lang=lang==='uz'?'ru':'uz';startApp()})
  }
